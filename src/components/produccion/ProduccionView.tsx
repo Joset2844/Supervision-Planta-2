@@ -23,6 +23,7 @@ import {
   RefreshCw,
   LayoutGrid,
   Table2,
+  Upload,
 } from 'lucide-react';
 import {
   buscarEnCatalogo,
@@ -54,6 +55,7 @@ import {
 } from '../../services/opHistory';
 import { HistorialOpModal } from './HistorialOpModal';
 import { HistorialMaquinaModal } from './HistorialMaquinaModal';
+import { CargarTareoModal } from './CargarTareoModal';
 
 const MOTIVOS_PARADA = ['Mantenimiento', 'Falta de personal', 'Desglose', 'Calibración'];
 
@@ -89,6 +91,7 @@ export const ProduccionView: React.FC = () => {
   const [reportesAbiertosMobile, setReportesAbiertosMobile] = useState(false);
   const [opHistorialAbierta, setOpHistorialAbierta] = useState<{ op: string; modeloIdx?: number } | null>(null);
   const [maquinaHistorialAbierta, setMaquinaHistorialAbierta] = useState<Maquina | null>(null);
+  const [modalCargarTareoOpen, setModalCargarTareoOpen] = useState(false);
 
   // DB save & auth states
   const [guardandoDB, setGuardandoDB] = useState(false);
@@ -683,15 +686,24 @@ export const ProduccionView: React.FC = () => {
           <button
             type="button"
             onClick={handleExportarMigracion}
-            className="flex items-center gap-1 bg-[#232A38] border border-[#F2A93B]/40 text-[#F6AD55] hover:bg-[#3A2E1B] py-1.5 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            className="flex items-center gap-1 bg-[#232A38] border border-[#F2A93B]/40 text-[#F6AD55] hover:bg-[#3A2E1B] py-1.5 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             <Download size={12} />
             <span>Migración</span>
           </button>
           <button
             type="button"
+            onClick={() => setModalCargarTareoOpen(true)}
+            className="flex items-center gap-1.5 bg-[#2B6CB0]/25 border border-[#63B3ED]/50 text-[#93C5FD] hover:bg-[#2B6CB0]/45 hover:text-white py-1.5 px-2.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            title="Cargar máquinas activas, OP en producción, cantidades realizadas y merma desde Monitor de Tareo"
+          >
+            <Upload size={12} />
+            <span>Cargar Tareo</span>
+          </button>
+          <button
+            type="button"
             onClick={handleAbrirRespaldoProd}
-            className="flex items-center gap-1 text-[#A0AEC0] hover:text-white py-1.5 px-2 text-xs whitespace-nowrap shrink-0 ml-auto"
+            className="flex items-center gap-1 text-[#A0AEC0] hover:text-white py-1.5 px-2 text-xs whitespace-nowrap shrink-0 ml-auto cursor-pointer"
             title="Respaldar datos del turno"
           >
             <Copy size={12} />
@@ -975,8 +987,18 @@ export const ProduccionView: React.FC = () => {
 
       {/* Active Machines: Card Mode or Compact/Table Mode */}
       {activas.length === 0 ? (
-        <div className="border border-dashed border-[#4A5568] rounded-xl p-6 text-center text-xs sm:text-sm text-[#CBD5E0] bg-[#1A202C]">
-          No hay máquinas activas en este turno. Ve a la pestaña <strong>Máquinas</strong> y activa las necesarias.
+        <div className="border border-dashed border-[#4A5568] rounded-xl p-6 text-center text-xs sm:text-sm text-[#CBD5E0] bg-[#1A202C] space-y-3">
+          <div>
+            No hay máquinas activas en este turno. Ve a la pestaña <strong>Máquinas</strong> y activa las necesarias, o migra los datos desde el Monitor de Tareo.
+          </div>
+          <button
+            type="button"
+            onClick={() => setModalCargarTareoOpen(true)}
+            className="inline-flex items-center gap-1.5 bg-[#2B6CB0]/30 border border-[#63B3ED]/50 text-[#93C5FD] hover:bg-[#2B6CB0]/50 hover:text-white py-2 px-3.5 rounded-xl text-xs font-bold cursor-pointer transition-colors"
+          >
+            <Upload size={14} />
+            <span>Cargar desde Monitor de Tareo</span>
+          </button>
         </div>
       ) : vistaModo === 'compacto' ? (
         <div className="bg-[#1A202C] border border-[#2D3748] rounded-xl divide-y divide-[#2D3748] shadow-sm">
@@ -2776,6 +2798,11 @@ export const ProduccionView: React.FC = () => {
           maquina={maquinaHistorialAbierta}
           onClose={() => setMaquinaHistorialAbierta(null)}
         />
+      )}
+
+      {/* Modal Cargar desde Monitor de Tareo */}
+      {modalCargarTareoOpen && (
+        <CargarTareoModal onClose={() => setModalCargarTareoOpen(false)} />
       )}
     </div>
   );

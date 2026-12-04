@@ -14,6 +14,7 @@ export const STORAGE_KEYS = {
   SB_URL: 'inventario_sb_url',
   SB_KEY: 'inventario_sb_key',
   SB_SESION: 'inventario_sb_sesion',
+  TAREO_CONFIG: 'inventario_tareo_import_config',
 };
 
 export function getTodayDateString(): string {

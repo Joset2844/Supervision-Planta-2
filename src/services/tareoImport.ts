@@ -123,7 +123,9 @@ export interface ItemProdTareoRevisado {
   deltaCantidad: number;
   deltaMerma: number;
   esMultiModelo: boolean;
+  enCatalogo: boolean;
   requiereCuadrarModelos: boolean;
+  faltaDesgloseEnProd: boolean;
   modelosOpciones: ModeloCatalogoOpcion[];
 }
 
@@ -144,7 +146,9 @@ export interface ItemOrdenTareoRevisado {
   motivoParada: string;
   observaciones: string;
   yaAsignadaEnTurno: boolean;
+  tieneProduccionAsociada: boolean;
   esMultiModelo: boolean;
+  enCatalogo: boolean;
   requiereElegirModelo: boolean;
   modelosOpciones: ModeloCatalogoOpcion[];
 }
@@ -152,6 +156,7 @@ export interface ItemOrdenTareoRevisado {
 export interface AnalisisTareoResultado {
   producciones: ItemProdTareoRevisado[];
   ordenes: ItemOrdenTareoRevisado[];
+  maquinasSinOp: TareoMaquinaImport[];
   resumen: {
     nuevos: number;
     incrementos: number;
@@ -218,8 +223,9 @@ function normalizarArea(raw: any): 'vasos_envases' | 'papel_carton' | '' {
 
 function normalizarTipoProd(raw: any): 'pp' | 'pt' | '' {
   const s = normalizar(raw);
-  if (s === 'pp' || s.includes('proceso')) return 'pp';
-  if (s === 'pt' || s.includes('terminado')) return 'pt';
+  if (!s) return '';
+  if (s === 'pp' || s === 'producto en proceso' || s === 'en proceso') return 'pp';
+  if (s === 'pt' || s === 'producto terminado' || s === 'terminado') return 'pt';
   return '';
 }
 
@@ -270,27 +276,76 @@ function pickField(obj: Record<string, any>, candidates: string[]): any {
 
 function unwrapDataField(item: any): any {
   if (!item || typeof item !== 'object') return item;
-  if (item.datos && typeof item.datos === 'object' && !Array.isArray(item.datos)) {
-    return { ...item, ...item.datos };
+  let res = item;
+  if (typeof res.datos === 'string' && res.datos.trim().startsWith('{')) {
+    try {
+      res = { ...res, ...JSON.parse(res.datos) };
+    } catch {}
+  } else if (res.datos && typeof res.datos === 'object' && !Array.isArray(res.datos)) {
+    res = { ...res, ...res.datos };
   }
-  if (item.payload && typeof item.payload === 'object' && !Array.isArray(item.payload)) {
-    return { ...item, ...item.payload };
+  if (typeof res.payload === 'string' && res.payload.trim().startsWith('{')) {
+    try {
+      res = { ...res, ...JSON.parse(res.payload) };
+    } catch {}
+  } else if (res.payload && typeof res.payload === 'object' && !Array.isArray(res.payload)) {
+    res = { ...res, ...res.payload };
   }
-  return item;
+  return res;
+}
+
+function leerTextoCampo(val: any, subKeys: string[] = ['nombre', 'codigo', 'op', 'label', 'name']): string {
+  if (val === undefined || val === null) return '';
+  if (typeof val === 'object' && !Array.isArray(val)) {
+    for (const sk of subKeys) {
+      if (val[sk] !== undefined && val[sk] !== null && String(val[sk]).trim() !== '') {
+        return String(val[sk]).trim();
+      }
+    }
+    return '';
+  }
+  return String(val).trim();
 }
 
 function parseMaquinaRow(rawItem: any): TareoMaquinaImport | null {
   const r = unwrapDataField(rawItem);
   if (!r || typeof r !== 'object') return null;
-  const nombre = limpiarTexto(
-    pickField(r, ['nombre', 'maquina', 'maquinaNombre', 'nombreMaquina', 'nombre_maquina', 'equipo', 'linea'])
+  const nombre = leerTextoCampo(
+    pickField(r, ['nombre', 'maquina', 'maquinaNombre', 'nombreMaquina', 'nombre_maquina', 'maquina_nombre', 'equipo', 'linea']),
+    ['nombre', 'maquina', 'name', 'codigo']
   );
-  const codigo = limpiarTexto(
-    pickField(r, ['codigo', 'codigoMaquina', 'codigo_maquina', 'codMaquina', 'cod_maq', 'cod'])
+  const codigo = leerTextoCampo(
+    pickField(r, ['codigo', 'codigoMaquina', 'codigo_maquina', 'codMaquina', 'cod_maq', 'cod']),
+    ['codigo', 'cod']
   );
   if (!nombre && !codigo) return null;
 
-  const op = limpiarTexto(pickField(r, ['op', 'opActual', 'op_actual', 'odt', 'odtCod', 'orden']));
+  const op = leerTextoCampo(
+    pickField(r, [
+      'op',
+      'opActual',
+      'op_actual',
+      'odt',
+      'odtCod',
+      'orden',
+      'numeroOp',
+      'nroOp',
+      'op_numero',
+      'numero_op',
+      'nro_op',
+      'codigoOp',
+      'codigo_op',
+      'ordenProduccion',
+      'orden_produccion',
+      'ordenActual',
+      'orden_actual',
+      'opAsignada',
+      'op_asignada',
+      'ultimaOp',
+      'ultima_op',
+    ]),
+    ['op', 'numero', 'codigo']
+  );
   const personal = limpiarTexto(pickField(r, ['personal', 'operario', 'operarios', 'trabajador', 'maquinista']))
     .toLocaleUpperCase('es-PE');
   const motivoParada = limpiarTexto(pickField(r, ['motivoParada', 'motivo_parada', 'parada', 'motivo']));
@@ -303,7 +358,7 @@ function parseMaquinaRow(rawItem: any): TareoMaquinaImport | null {
     nombre: nombre || codigo,
     codigo,
     area: normalizarArea(pickField(r, ['area', 'seccion', 'lineaArea'])),
-    tipoProducto: normalizarTipoProd(pickField(r, ['tipoProducto', 'tipo_producto', 'tipo', 'proceso'])),
+    tipoProducto: normalizarTipoProd(pickField(r, ['tipoProducto', 'tipo_producto', 'tipo'])),
     activa: parseBooleanFlexible(estadoRaw, true),
     ...(metaNum > 0 ? { meta: metaNum } : {}),
     ...(undMinNum > 0 ? { undPorMin: undMinNum } : {}),
@@ -320,13 +375,40 @@ function parseMaquinaRow(rawItem: any): TareoMaquinaImport | null {
 function parseOrdenRow(rawItem: any): TareoOrdenImport | null {
   const r = unwrapDataField(rawItem);
   if (!r || typeof r !== 'object') return null;
-  const maquina = limpiarTexto(
-    pickField(r, ['maquina', 'maquinaNombre', 'nombreMaquina', 'nombre_maquina', 'nombre', 'equipo'])
+  const maquina = leerTextoCampo(
+    pickField(r, ['maquina', 'maquinaNombre', 'nombreMaquina', 'nombre_maquina', 'maquina_nombre', 'nombre', 'equipo', 'maq', 'linea']),
+    ['nombre', 'maquina', 'name', 'codigo']
   );
-  const codigoMaquina = limpiarTexto(
-    pickField(r, ['codigoMaquina', 'codigo_maquina', 'codMaquina', 'cod_maq', 'codigo'])
+  const codigoMaquina = leerTextoCampo(
+    pickField(r, ['codigoMaquina', 'codigo_maquina', 'codMaquina', 'cod_maq', 'codigo']),
+    ['codigo', 'cod']
   );
-  const op = limpiarTexto(pickField(r, ['op', 'odt', 'odtCod', 'orden', 'numeroOp', 'nroOp']));
+  const op = leerTextoCampo(
+    pickField(r, [
+      'op',
+      'opActual',
+      'op_actual',
+      'odt',
+      'odtCod',
+      'orden',
+      'numeroOp',
+      'nroOp',
+      'op_numero',
+      'numero_op',
+      'nro_op',
+      'codigoOp',
+      'codigo_op',
+      'ordenProduccion',
+      'orden_produccion',
+      'ordenActual',
+      'orden_actual',
+      'opAsignada',
+      'op_asignada',
+      'ultimaOp',
+      'ultima_op',
+    ]),
+    ['op', 'numero', 'codigo']
+  );
   if ((!maquina && !codigoMaquina) || !op) return null;
 
   const objetivoVal = parsearCantidad(pickField(r, ['objetivo', 'meta', 'cantidadObjetivo', 'cantidad_objetivo', 'programado']));
@@ -335,7 +417,7 @@ function parseOrdenRow(rawItem: any): TareoOrdenImport | null {
     maquina: maquina || codigoMaquina,
     codigoMaquina,
     op,
-    modelo: limpiarTexto(pickField(r, ['modelo', 'variante', 'color'])),
+    modelo: limpiarTexto(pickField(r, ['modelo', 'nombreModelo', 'nombre_modelo', 'modeloNombre', 'modelo_nombre', 'variante', 'color'])),
     descripcion: limpiarTexto(pickField(r, ['descripcion', 'producto', 'detalle'])),
     sap: limpiarTexto(pickField(r, ['sap', 'codigoSap', 'codSap', 'codPtSap'])),
     pliego: limpiarTexto(pickField(r, ['pliego', 'tiraRetira'])),
@@ -349,26 +431,72 @@ function parseOrdenRow(rawItem: any): TareoOrdenImport | null {
 function parseProduccionRow(rawItem: any): TareoProduccionImport | null {
   const r = unwrapDataField(rawItem);
   if (!r || typeof r !== 'object') return null;
-  const maquina = limpiarTexto(
-    pickField(r, ['maquina', 'maquinaNombre', 'nombreMaquina', 'nombre_maquina', 'nombre', 'equipo'])
+  const maquina = leerTextoCampo(
+    pickField(r, ['maquina', 'maquinaNombre', 'nombreMaquina', 'nombre_maquina', 'maquina_nombre', 'nombre', 'equipo', 'maq', 'linea']),
+    ['nombre', 'maquina', 'name', 'codigo']
   );
-  const codigoMaquina = limpiarTexto(
-    pickField(r, ['codigoMaquina', 'codigo_maquina', 'codMaquina', 'cod_maq', 'codigo'])
+  const codigoMaquina = leerTextoCampo(
+    pickField(r, ['codigoMaquina', 'codigo_maquina', 'codMaquina', 'cod_maq', 'codigo']),
+    ['codigo', 'cod']
   );
-  const op = limpiarTexto(pickField(r, ['op', 'odt', 'odtCod', 'orden', 'numeroOp', 'nroOp']));
+  const op = leerTextoCampo(
+    pickField(r, [
+      'op',
+      'opActual',
+      'op_actual',
+      'odt',
+      'odtCod',
+      'orden',
+      'numeroOp',
+      'nroOp',
+      'op_numero',
+      'numero_op',
+      'nro_op',
+      'codigoOp',
+      'codigo_op',
+      'ordenProduccion',
+      'orden_produccion',
+      'ordenActual',
+      'orden_actual',
+      'opAsignada',
+      'op_asignada',
+      'ultimaOp',
+      'ultima_op',
+    ]),
+    ['op', 'numero', 'codigo']
+  );
 
   const cantidad = parsearCantidad(
     pickField(r, [
       'cantidad',
       'realizado',
+      'realizadas',
       'cantidadRealizada',
       'cantidad_realizada',
       'cantRealizada',
+      'cant_realizada',
+      'cantidadProducida',
+      'cantidad_producida',
+      'cantProducida',
+      'cant_producida',
+      'unidadesProducidas',
+      'unidades_producidas',
+      'total_producido',
+      'totalProducido',
+      'cantidad_buena',
+      'cant_buena',
+      'buenas_unidades',
+      'cantidad_ok',
+      'cantidadOk',
+      'prod_total',
+      'prodTotal',
       'producido',
+      'produccion',
       'total',
       'buenas',
       'unidades',
       'avance',
+      'ok',
     ])
   );
   const merma = parsearCantidad(pickField(r, ['merma', 'desperdicio', 'scrap', 'mermas', 'rechazo']));
@@ -381,7 +509,7 @@ function parseProduccionRow(rawItem: any): TareoProduccionImport | null {
     maquina: maquina || codigoMaquina,
     codigoMaquina,
     op,
-    modelo: limpiarTexto(pickField(r, ['modelo', 'variante', 'color'])),
+    modelo: limpiarTexto(pickField(r, ['modelo', 'nombreModelo', 'nombre_modelo', 'modeloNombre', 'modelo_nombre', 'variante', 'color'])),
     descripcion: limpiarTexto(pickField(r, ['descripcion', 'producto', 'detalle'])),
     sap: limpiarTexto(pickField(r, ['sap', 'codigoSap', 'codSap', 'codPtSap'])),
     pliego: limpiarTexto(pickField(r, ['pliego', 'tiraRetira'])),
@@ -444,10 +572,20 @@ export function normalizarPayloadTareo(raw: any): TareoPayloadNormalizado {
 
     const arrMaq = pickField(obj, ['maquinas', 'machines', 'equipos']);
     const arrOrd = pickField(obj, ['ordenes', 'orders', 'ops', 'opEnProduccion', 'op_en_produccion', 'asignaciones']);
-    const arrProd = pickField(obj, ['producciones', 'productions', 'avances', 'registros', 'cantidades', 'items', 'filas']);
+    const arrProd = pickField(obj, ['producciones', 'productions', 'avances', 'registros', 'cantidades', 'items', 'filas', 'rows', 'tareos']);
 
     if (Array.isArray(arrMaq)) {
-      arrMaq.forEach((row) => registrarMaquina(parseMaquinaRow(row)));
+      arrMaq.forEach((row) => {
+        registrarMaquina(parseMaquinaRow(row));
+        if (!Array.isArray(arrOrd)) {
+          const o = parseOrdenRow(row);
+          if (o) ordenesList.push(o);
+        }
+        if (!Array.isArray(arrProd)) {
+          const p = parseProduccionRow(row);
+          if (p) produccionesList.push(p);
+        }
+      });
     }
     if (Array.isArray(arrOrd)) {
       arrOrd.forEach((row) => {
@@ -629,6 +767,28 @@ function encontrarMaquinaExistente(
   return undefined;
 }
 
+function esTextoModeloGenerico(sNorm: string): boolean {
+  if (!sNorm) return true;
+  if (
+    sNorm === '-' ||
+    sNorm === 'na' ||
+    sNorm === 'n/a' ||
+    sNorm === 'todos' ||
+    sNorm === 'todo' ||
+    sNorm === 'varios' ||
+    sNorm.startsWith('varios modelos') ||
+    sNorm === 'sin modelo' ||
+    sNorm === 'sin especificar' ||
+    sNorm === 'multiple' ||
+    sNorm === 'multiples' ||
+    sNorm === 'general' ||
+    sNorm === 'ninguno'
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function resolverModeloIndiceSinFiltroTipo(
   match: CatalogoItem | null,
   modeloTexto?: string,
@@ -639,24 +799,40 @@ function resolverModeloIndiceSinFiltroTipo(
 
   const sapNorm = limpiarTexto(sapTexto).toLowerCase();
   if (sapNorm) {
-    const idxSap = match.modelos.findIndex((mo) => limpiarTexto(mo.sap).toLowerCase() === sapNorm);
-    if (idxSap >= 0) return idxSap;
+    const sapMatches = match.modelos
+      .map((mo, idx) => (limpiarTexto(mo.sap).toLowerCase() === sapNorm ? idx : -1))
+      .filter((i) => i >= 0);
+    if (sapMatches.length === 1) return sapMatches[0];
   }
 
   const modNorm = normalizar(modeloTexto || '');
-  if (modNorm) {
-    const idxMod = match.modelos.findIndex(
-      (mo) =>
-        normalizar(mo.modelo || '') === modNorm ||
-        normalizar(mo.descripcion || '').includes(modNorm)
-    );
-    if (idxMod >= 0) return idxMod;
+  if (modNorm && !esTextoModeloGenerico(modNorm)) {
+    const exactModMatches = match.modelos
+      .map((mo, idx) =>
+        normalizar(mo.modelo || '') === modNorm || normalizar(mo.descripcion || '') === modNorm ? idx : -1
+      )
+      .filter((i) => i >= 0);
+    if (exactModMatches.length === 1) return exactModMatches[0];
+
+    const partialModMatches = match.modelos
+      .map((mo, idx) =>
+        normalizar(mo.modelo || '').includes(modNorm) || normalizar(mo.descripcion || '').includes(modNorm) ? idx : -1
+      )
+      .filter((i) => i >= 0);
+    if (partialModMatches.length === 1) return partialModMatches[0];
   }
 
   const descNorm = normalizar(descripcionTexto || '');
-  if (descNorm) {
-    const idxDesc = match.modelos.findIndex((mo) => normalizar(mo.descripcion || '') === descNorm);
-    if (idxDesc >= 0) return idxDesc;
+  if (descNorm && !esTextoModeloGenerico(descNorm)) {
+    // Avoid matching model 0 merely because Tareo sent the OP's descripcionBase without model/SAP
+    const baseNorm = normalizar(match.descripcionBase || '');
+    const esIgualABase = baseNorm && descNorm === baseNorm;
+    if (!esIgualABase || modNorm || sapNorm) {
+      const descMatches = match.modelos
+        .map((mo, idx) => (normalizar(mo.descripcion || '') === descNorm ? idx : -1))
+        .filter((i) => i >= 0);
+      if (descMatches.length === 1) return descMatches[0];
+    }
   }
 
   return -1;
@@ -837,6 +1013,7 @@ export function analizarTareoContraTurno(params: {
     let actualCantidad = 0;
     let actualMerma = 0;
     let modeloIdxActual = -1;
+    let tieneRegistrosSinModelo = false;
     const detalleMap = new Map<string, DetalleModeloEnTurno>();
 
     if (g.maqExistente) {
@@ -850,11 +1027,12 @@ export function analizarTareoContraTurno(params: {
           if (opNorm && rOpNorm !== opNorm) return;
           if (!opNorm && rOpNorm) return;
 
-          // If Tareo specifies an explicit model and existing record has a different model, still check OP total vs model?
-          // Wait: if Tareo did NOT specify model, compare against ALL records of that OP on that machine!
-          if (g.modeloIdxTareo >= 0 && g.catMatch) {
+          if (g.catMatch && g.catMatch.modelos.length > 1) {
             const rModIdx = resolverModeloIndiceSinFiltroTipo(g.catMatch, '', r.descripcion, r.sap);
-            if (rModIdx >= 0 && rModIdx !== g.modeloIdxTareo) return;
+            if (g.modeloIdxTareo >= 0 && rModIdx >= 0 && rModIdx !== g.modeloIdxTareo) return;
+            if (rModIdx < 0 && ((r.cantidad || 0) > 0 || (r.merma || 0) > 0)) {
+              tieneRegistrosSinModelo = true;
+            }
           }
 
           actualCantidad += r.cantidad || 0;
@@ -895,8 +1073,9 @@ export function analizarTareoContraTurno(params: {
     const modelosOpciones = extraerOpcionesModelos(g.catMatch);
     const esMultiModelo = modelosOpciones.length > 1;
     const requiereCuadrarModelos = esMultiModelo && g.modeloIdxTareo < 0 && tipoProducto !== 'pp';
+    const faltaDesgloseEnProd = requiereCuadrarModelos && actualCantidad > 0 && tieneRegistrosSinModelo;
 
-    if (requiereCuadrarModelos && (estado === 'nuevo' || estado === 'incremento')) {
+    if (requiereCuadrarModelos && (estado === 'nuevo' || estado === 'incremento' || faltaDesgloseEnProd)) {
       pendientesModelo++;
     }
 
@@ -924,7 +1103,9 @@ export function analizarTareoContraTurno(params: {
       deltaCantidad,
       deltaMerma,
       esMultiModelo,
+      enCatalogo: Boolean(g.catMatch),
       requiereCuadrarModelos,
+      faltaDesgloseEnProd,
       modelosOpciones,
     });
   });
@@ -975,9 +1156,10 @@ export function analizarTareoContraTurno(params: {
     const modelosOpciones = extraerOpcionesModelos(catMatch);
     const esMultiModelo = modelosOpciones.length > 1;
     const tieneProduccionAsociada = produccionesRevisadas.some(
-      (p) => normalizarClave(p.codigoMaquina || p.maquinaNombre) === maqKey &&
+      (p) =>
+        normalizarClave(p.codigoMaquina || p.maquinaNombre) === maqKey &&
         normalizarOpComparacion(p.opCatalogo, catalogo) === opNorm &&
-        p.tareoCantidad > 0
+        (p.tareoCantidad > 0 || p.tareoMerma > 0)
     );
     const requiereElegirModelo =
       !tieneProduccionAsociada &&
@@ -1006,7 +1188,9 @@ export function analizarTareoContraTurno(params: {
       motivoParada: ord.motivoParada || tMeta?.motivoParada || '',
       observaciones: ord.observaciones || tMeta?.observaciones || '',
       yaAsignadaEnTurno,
+      tieneProduccionAsociada,
       esMultiModelo,
+      enCatalogo: Boolean(catMatch),
       requiereElegirModelo,
       modelosOpciones,
     });
@@ -1026,9 +1210,33 @@ export function analizarTareoContraTurno(params: {
     }
   });
 
+  const ordenesArr = Array.from(ordenesMap.values());
+  const maquinasConDetalle = new Set<string>();
+  const registrarVistaMaquina = (nombre?: string, codigo?: string, maqId?: string) => {
+    if (maqId) maquinasConDetalle.add(`id:${maqId}`);
+    const ck = normalizarClave(codigo);
+    const nk = normalizarClave(nombre);
+    if (ck) maquinasConDetalle.add(`c:${ck}`);
+    if (nk) maquinasConDetalle.add(`n:${nk}`);
+  };
+
+  produccionesRevisadas.forEach((p) => registrarVistaMaquina(p.maquinaNombre, p.codigoMaquina, p.maquinaId));
+  ordenesArr.forEach((o) => registrarVistaMaquina(o.maquinaNombre, o.codigoMaquina, o.maquinaId));
+
+  const maquinasSinOp = payload.maquinas.filter((tm) => {
+    const maq = encontrarMaquinaExistente(maquinasActuales, tm.nombre, tm.codigo);
+    if (maq && maquinasConDetalle.has(`id:${maq.id}`)) return false;
+    const ck = normalizarClave(tm.codigo);
+    const nk = normalizarClave(tm.nombre);
+    if (ck && maquinasConDetalle.has(`c:${ck}`)) return false;
+    if (nk && maquinasConDetalle.has(`n:${nk}`)) return false;
+    return true;
+  });
+
   return {
     producciones: produccionesRevisadas,
-    ordenes: Array.from(ordenesMap.values()),
+    ordenes: ordenesArr,
+    maquinasSinOp,
     resumen: {
       nuevos,
       incrementos,
@@ -1243,10 +1451,10 @@ export function aplicarDatosTareoATurno(params: {
         const modeloIdxTareo = resolverModeloIndice(catMatch, maq, ord.modelo, ord.descripcion, ord.sap);
 
         let modeloIdxFinal = tarjeta.modeloIdx;
-        if (maq.tipoProducto === 'pp') {
-          modeloIdxFinal = -1;
-        } else if (decOrden && decOrden.modeloIdx >= 0) {
+        if (decOrden && decOrden.modeloIdx >= 0) {
           modeloIdxFinal = decOrden.modeloIdx;
+        } else if (maq.tipoProducto === 'pp') {
+          modeloIdxFinal = -1;
         } else if (modeloIdxTareo >= 0) {
           modeloIdxFinal = modeloIdxTareo;
         } else if (!mismaOpActual) {
@@ -1344,7 +1552,7 @@ export function aplicarDatosTareoATurno(params: {
             if (primerModeloElegido < 0 && d.modeloIdx >= 0) {
               primerModeloElegido = d.modeloIdx;
             }
-            const modeloRes = resolverModelo(catMatch, maq.tipoProducto === 'pp' ? -1 : d.modeloIdx);
+            const modeloRes = resolverModelo(catMatch, d.modeloIdx);
             const nuevoReg: RegistroTurno = {
               id: `tareo-${Date.now()}-${idxD}-${Math.random().toString(36).slice(2, 7)}`,
               op: opFinal,

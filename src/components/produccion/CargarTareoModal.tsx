@@ -101,6 +101,9 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
 
   const [prodEstados, setProdEstados] = useState<Record<string, EstadoProdUI>>({});
   const [ordenEstados, setOrdenEstados] = useState<Record<string, EstadoOrdenUI>>({});
+  const [forzarModelosProd, setForzarModelosProd] = useState<Record<string, boolean>>({});
+  const [forzarModelosOrden, setForzarModelosOrden] = useState<Record<string, boolean>>({});
+  const [filtroDetalle, setFiltroDetalle] = useState<'todas' | 'modelos' | 'con_prod' | 'sin_prod'>('todas');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -136,8 +139,13 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
 
       if (opciones.modoProducciones === 'verificar') {
         if (item.estado === 'sin_cambios') {
-          incluir = false;
-          accion = 'agregar';
+          if (item.faltaDesgloseEnProd) {
+            incluir = true;
+            accion = 'reemplazar';
+          } else {
+            incluir = false;
+            accion = 'reemplazar';
+          }
         } else if (item.estado === 'mayor_en_prod') {
           incluir = false;
           accion = 'reemplazar';
@@ -197,6 +205,9 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
       return;
     }
     setErrorMsg('');
+    setForzarModelosProd({});
+    setForzarModelosOrden({});
+    setFiltroDetalle('todas');
     setPayload(norm);
     setOpciones((prev) => ({
       ...prev,
@@ -368,11 +379,27 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
     });
   };
 
+  const itemDebeCuadrarModelos = (item: ItemProdTareoRevisado) => {
+    if (!item.esMultiModelo) return false;
+    if (item.requiereCuadrarModelos) return true;
+    return Boolean(forzarModelosProd[item.key]);
+  };
+
+  // Orders without production (so every machine with 0 production / solo OP appears in the main detail list)
+  const ordenesSinProd = useMemo(() => {
+    if (!analisis) return [] as ItemOrdenTareoRevisado[];
+    return analisis.ordenes.filter((ord) => {
+      if (!opciones.cargarProducciones) return true;
+      return !ord.tieneProduccionAsociada;
+    });
+  }, [analisis, opciones.cargarProducciones]);
+
   // Determine orders that need model selection (either because no active production, or production was unchecked)
   const ordenesQueRequierenRevision = useMemo(() => {
     if (!analisis || !opciones.cargarOrdenes) return [] as ItemOrdenTareoRevisado[];
     return analisis.ordenes.filter((ord) => {
-      if (!ord.esMultiModelo || ord.modeloIdxTareo >= 0 || ord.tipoProducto === 'pp') return false;
+      if (!ord.esMultiModelo || ord.modeloIdxTareo >= 0) return false;
+      if (ord.tipoProducto === 'pp' && !forzarModelosOrden[ord.key]) return false;
       // Check if an included production item already covers this (maquina, op) with cantidadObjetivo > 0
       const prodCubierta =
         opciones.cargarProducciones &&
@@ -385,7 +412,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
         });
       return !prodCubierta;
     });
-  }, [analisis, opciones.cargarOrdenes, opciones.cargarProducciones, prodEstados]);
+  }, [analisis, opciones.cargarOrdenes, opciones.cargarProducciones, prodEstados, forzarModelosOrden]);
 
   // Validation: check any pending multi-model balance or model choice
   const erroresValidacion = useMemo(() => {
@@ -395,7 +422,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
     if (opciones.cargarProducciones) {
       analisis.producciones.forEach((item) => {
         const est = prodEstados[item.key];
-        if (!est || !est.incluir || !item.requiereCuadrarModelos) return;
+        if (!est || !est.incluir || !itemDebeCuadrarModelos(item)) return;
         const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
         if (cantidadObjetivo > 0) {
           const asignado = item.modelosOpciones.reduce(
@@ -433,7 +460,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
     }
 
     return errs;
-  }, [analisis, opciones.cargarProducciones, opciones.cargarOrdenes, prodEstados, ordenesQueRequierenRevision, ordenEstados]);
+  }, [analisis, opciones.cargarProducciones, opciones.cargarOrdenes, prodEstados, ordenesQueRequierenRevision, ordenEstados, forzarModelosProd]);
 
   const estadisticasPreview = useMemo(() => {
     if (!payload || !analisis) return null;
@@ -495,7 +522,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
       const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
 
       let distribucionModelos = undefined;
-      if (item.requiereCuadrarModelos && est.incluir && (cantidadObjetivo > 0 || mermaObjetivo > 0)) {
+      if (itemDebeCuadrarModelos(item) && est.incluir && (cantidadObjetivo > 0 || mermaObjetivo > 0)) {
         distribucionModelos = item.modelosOpciones.map((mo) => ({
           modeloIdx: mo.modeloIdx,
           cantidad: est.cantPorModelo[mo.modeloIdx] || 0,
@@ -854,6 +881,11 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                     {estadisticasPreview.mayoresEnProd} ya mayor en Producción
                   </span>
                 )}
+                {erroresValidacion.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#3A2E1B] border border-[#F2A93B] text-[#F6AD55] font-bold">
+                    {erroresValidacion.length} pendiente(s) por cuadrar/elegir modelo ↓
+                  </span>
+                )}
               </div>
 
               {/* Global Sync Mode */}
@@ -969,391 +1001,636 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                 </div>
               </div>
 
-              {/* Interactive per-item reconciliation & model splitting */}
-              {opciones.cargarProducciones && analisis.producciones.length > 0 && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#CBD5E0]">
-                    <Layers size={13} className="text-[#F2A93B]" />
-                    <span>Detalle de producción y cuadre por modelo</span>
-                  </div>
+              {/* Unified machine, production, order & model reconciliation list */}
+              {((opciones.cargarProducciones && analisis.producciones.length > 0) ||
+                (opciones.cargarOrdenes && ordenesSinProd.length > 0) ||
+                analisis.maquinasSinOp.length > 0) && (() => {
+                type TarjetaDetalle =
+                  | {
+                      tipo: 'prod';
+                      id: string;
+                      esMulti: boolean;
+                      prioridad: number;
+                      item: ItemProdTareoRevisado;
+                    }
+                  | {
+                      tipo: 'orden';
+                      id: string;
+                      esMulti: boolean;
+                      prioridad: number;
+                      ord: ItemOrdenTareoRevisado;
+                    }
+                  | {
+                      tipo: 'maq';
+                      id: string;
+                      esMulti: boolean;
+                      prioridad: number;
+                      tm: TareoPayloadNormalizado['maquinas'][number];
+                    };
 
-                  {analisis.producciones.map((item) => {
+                const lista: TarjetaDetalle[] = [];
+
+                if (opciones.cargarProducciones) {
+                  analisis.producciones.forEach((item) => {
                     const est = prodEstados[item.key];
-                    if (!est) return null;
-                    const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+                    const requiereAtencion =
+                      Boolean(est?.incluir) && itemDebeCuadrarModelos(item);
+                    lista.push({
+                      tipo: 'prod',
+                      id: `p-${item.key}`,
+                      esMulti: item.esMultiModelo,
+                      prioridad: requiereAtencion ? 0 : 2,
+                      item,
+                    });
+                  });
+                }
 
-                    const totalCantAsig = item.modelosOpciones.reduce(
-                      (s, mo) => s + (est.cantPorModelo[mo.modeloIdx] || 0),
-                      0
-                    );
-                    const restanteCant = Math.max(0, cantidadObjetivo - totalCantAsig);
+                if (opciones.cargarOrdenes) {
+                  ordenesSinProd.forEach((ord) => {
+                    const estOrd = ordenEstados[ord.key];
+                    const requiereAtencion =
+                      ord.esMultiModelo &&
+                      ord.modeloIdxTareo < 0 &&
+                      (ord.tipoProducto !== 'pp' || Boolean(forzarModelosOrden[ord.key])) &&
+                      (estOrd?.incluir ?? true);
+                    lista.push({
+                      tipo: 'orden',
+                      id: `o-${ord.key}`,
+                      esMulti: ord.esMultiModelo,
+                      prioridad: requiereAtencion ? 1 : 3,
+                      ord,
+                    });
+                  });
+                }
 
-                    const totalMermaAsig = item.modelosOpciones.reduce(
-                      (s, mo) => s + (est.mermaPorModelo[mo.modeloIdx] || 0),
-                      0
-                    );
-                    const restanteMerma = Math.max(0, mermaObjetivo - totalMermaAsig);
+                if (opciones.cargarMaquinas) {
+                  analisis.maquinasSinOp.forEach((tm, idx) => {
+                    lista.push({
+                      tipo: 'maq',
+                      id: `m-${tm.codigo || tm.nombre}-${idx}`,
+                      esMulti: false,
+                      prioridad: 4,
+                      tm,
+                    });
+                  });
+                }
 
-                    const badgeEstado =
-                      item.estado === 'nuevo'
-                        ? { txt: 'Nuevo', cls: 'bg-[#38A169]/20 text-[#68D391] border-[#38A169]/40' }
-                        : item.estado === 'sin_cambios'
-                        ? { txt: 'Ya igual en Prod.', cls: 'bg-[#2D3748] text-[#A0AEC0] border-[#4A5568]' }
-                        : item.estado === 'incremento'
-                        ? {
-                            txt: `Diferencia +${item.deltaCantidad.toLocaleString('es-PE')} u`,
-                            cls: 'bg-[#2B6CB0]/25 text-[#93C5FD] border-[#63B3ED]/40',
-                          }
-                        : {
-                            txt: `Prod. tiene más (${item.actualCantidad.toLocaleString('es-PE')} u)`,
-                            cls: 'bg-[#F2A93B]/20 text-[#F6AD55] border-[#F2A93B]/40',
-                          };
+                lista.sort((a, b) => a.prioridad - b.prioridad);
 
-                    return (
-                      <div
-                        key={item.key}
-                        className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
-                          est.incluir
-                            ? item.requiereCuadrarModelos &&
-                              ((cantidadObjetivo > 0 && restanteCant > 0) ||
-                                (cantidadObjetivo === 0 && mermaObjetivo > 0 && restanteMerma > 0))
-                              ? 'bg-[#1A202C] border-[#F2A93B]'
-                              : 'bg-[#1A202C] border-[#4A5568]'
-                            : 'bg-[#12161F]/70 border-[#2D3748] opacity-75'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2 flex-wrap">
-                          <label className="flex items-center gap-2 cursor-pointer min-w-0">
-                            <input
-                              type="checkbox"
-                              checked={est.incluir}
-                              onChange={(e) =>
-                                setProdEstados((prev) => ({
-                                  ...prev,
-                                  [item.key]: { ...est, incluir: e.target.checked },
-                                }))
+                const countConProd = lista.filter((x) => x.tipo === 'prod').length;
+                const countSinProd = lista.filter((x) => x.tipo === 'orden' || x.tipo === 'maq').length;
+                const countModelos = lista.filter((x) => x.esMulti).length;
+
+                const listaFiltrada = lista.filter((x) => {
+                  if (filtroDetalle === 'modelos') return x.esMulti;
+                  if (filtroDetalle === 'con_prod') return x.tipo === 'prod';
+                  if (filtroDetalle === 'sin_prod') return x.tipo === 'orden' || x.tipo === 'maq';
+                  return true;
+                });
+
+                return (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#CBD5E0]">
+                        <Layers size={13} className="text-[#F2A93B]" />
+                        <span>Detalle de máquinas, producción y modelos ({lista.length})</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1 text-[10.5px]">
+                        <button
+                          type="button"
+                          onClick={() => setFiltroDetalle('todas')}
+                          className={`px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                            filtroDetalle === 'todas'
+                              ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B]'
+                              : 'bg-[#1A202C] text-[#CBD5E0] border-[#4A5568]'
+                          }`}
+                        >
+                          Todas ({lista.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFiltroDetalle('modelos')}
+                          className={`px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                            filtroDetalle === 'modelos'
+                              ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B]'
+                              : 'bg-[#1A202C] text-[#F6AD55] border-[#F2A93B]/40'
+                          }`}
+                        >
+                          Modelos varios ({countModelos})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFiltroDetalle('con_prod')}
+                          className={`px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                            filtroDetalle === 'con_prod'
+                              ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B]'
+                              : 'bg-[#1A202C] text-[#CBD5E0] border-[#4A5568]'
+                          }`}
+                        >
+                          Con prod. ({countConProd})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFiltroDetalle('sin_prod')}
+                          className={`px-2 py-0.5 rounded-md border font-semibold cursor-pointer ${
+                            filtroDetalle === 'sin_prod'
+                              ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B]'
+                              : 'bg-[#1A202C] text-[#CBD5E0] border-[#4A5568]'
+                          }`}
+                        >
+                          Sin prod. ({countSinProd})
+                        </button>
+                      </div>
+                    </div>
+
+                    {listaFiltrada.length === 0 && (
+                      <div className="p-3 rounded-xl bg-[#1A202C] border border-[#2D3748] text-center text-[11px] text-[#A0AEC0]">
+                        No hay máquinas en esta vista de filtro.
+                      </div>
+                    )}
+
+                    {listaFiltrada.map((entry) => {
+                      if (entry.tipo === 'prod') {
+                        const item = entry.item;
+                        const est = prodEstados[item.key];
+                        if (!est) return null;
+                        const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+
+                        const totalCantAsig = item.modelosOpciones.reduce(
+                          (s, mo) => s + (est.cantPorModelo[mo.modeloIdx] || 0),
+                          0
+                        );
+                        const restanteCant = Math.max(0, cantidadObjetivo - totalCantAsig);
+
+                        const totalMermaAsig = item.modelosOpciones.reduce(
+                          (s, mo) => s + (est.mermaPorModelo[mo.modeloIdx] || 0),
+                          0
+                        );
+                        const restanteMerma = Math.max(0, mermaObjetivo - totalMermaAsig);
+
+                        const badgeEstado =
+                          item.estado === 'nuevo'
+                            ? { txt: 'Nuevo', cls: 'bg-[#38A169]/20 text-[#68D391] border-[#38A169]/40' }
+                            : item.estado === 'sin_cambios'
+                            ? { txt: 'Ya igual en Prod.', cls: 'bg-[#2D3748] text-[#A0AEC0] border-[#4A5568]' }
+                            : item.estado === 'incremento'
+                            ? {
+                                txt: `Diferencia +${item.deltaCantidad.toLocaleString('es-PE')} u`,
+                                cls: 'bg-[#2B6CB0]/25 text-[#93C5FD] border-[#63B3ED]/40',
                               }
-                              className="accent-[#F2A93B] w-4 h-4 shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
-                                  {item.maquinaNombre}
-                                </span>
-                                {item.opCatalogo && (
-                                  <span className="font-['IBM_Plex_Mono',monospace] text-[#F6AD55] font-bold">
-                                    OP {item.opCatalogo}
-                                  </span>
-                                )}
-                                <span className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${badgeEstado.cls}`}>
-                                  {badgeEstado.txt}
-                                </span>
-                                {item.esMultiModelo && item.modeloIdxTareo < 0 && item.tipoProducto !== 'pp' && (
-                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F2A93B]/20 border border-[#F2A93B]/40 text-[#F6AD55] font-bold">
-                                    {item.modelosOpciones.length} modelos
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[11px] text-[#A0AEC0] flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5">
-                                <span>
-                                  Tareo:{' '}
-                                  <strong className="text-white font-['IBM_Plex_Mono',monospace]">
-                                    {item.tareoCantidad.toLocaleString('es-PE')} u
-                                  </strong>
-                                  {item.tareoMerma > 0 && ` / ${item.tareoMerma} m`}
-                                </span>
-                                {(item.actualCantidad > 0 || item.actualMerma > 0) && (
-                                  <span>
-                                    Ya en Producción:{' '}
-                                    <strong className="text-[#93C5FD] font-['IBM_Plex_Mono',monospace]">
-                                      {item.actualCantidad.toLocaleString('es-PE')} u
-                                    </strong>
-                                    {item.actualMerma > 0 && ` / ${item.actualMerma} m`}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </label>
+                            : {
+                                txt: `Prod. tiene más (${item.actualCantidad.toLocaleString('es-PE')} u)`,
+                                cls: 'bg-[#F2A93B]/20 text-[#F6AD55] border-[#F2A93B]/40',
+                              };
 
-                          {/* Per-item action switcher when item already exists in Production */}
-                          {est.incluir && (item.estado === 'incremento' || item.estado === 'mayor_en_prod') && (
-                            <div className="inline-flex p-0.5 bg-[#12161F] rounded-lg border border-[#2D3748] text-[10px] shrink-0">
-                              {item.estado === 'incremento' && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
+                        return (
+                          <div
+                            key={entry.id}
+                            className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+                              est.incluir
+                                ? itemDebeCuadrarModelos(item) &&
+                                  ((cantidadObjetivo > 0 && restanteCant > 0) ||
+                                    (cantidadObjetivo === 0 && mermaObjetivo > 0 && restanteMerma > 0))
+                                  ? 'bg-[#1A202C] border-[#F2A93B]'
+                                  : 'bg-[#1A202C] border-[#4A5568]'
+                                : 'bg-[#12161F]/70 border-[#2D3748] opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2 flex-wrap">
+                              <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={est.incluir}
+                                  onChange={(e) =>
                                     setProdEstados((prev) => ({
                                       ...prev,
                                       [item.key]: {
                                         ...est,
-                                        accion: 'agregar',
-                                        mermaEditadaManual: false,
+                                        incluir: e.target.checked,
+                                        accion:
+                                          e.target.checked && (item.estado === 'sin_cambios' || item.estado === 'mayor_en_prod')
+                                            ? 'reemplazar'
+                                            : est.accion,
                                       },
                                     }))
                                   }
-                                  className={`py-0.5 px-2 rounded cursor-pointer font-semibold ${
-                                    est.accion === 'agregar'
-                                      ? 'bg-[#2B6CB0] text-white'
-                                      : 'text-[#A0AEC0] hover:text-white'
-                                  }`}
-                                >
-                                  Solo +{item.deltaCantidad.toLocaleString('es-PE')}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setProdEstados((prev) => ({
-                                    ...prev,
-                                    [item.key]: {
-                                      ...est,
-                                      accion: 'reemplazar',
-                                      mermaEditadaManual: false,
-                                    },
-                                  }))
-                                }
-                                className={`py-0.5 px-2 rounded cursor-pointer font-semibold ${
-                                  est.accion === 'reemplazar'
-                                    ? 'bg-[#F2A93B] text-[#12161F]'
-                                    : 'text-[#A0AEC0] hover:text-white'
-                                }`}
-                              >
-                                Reemplazar ({item.tareoCantidad.toLocaleString('es-PE')})
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Existing breakdown in Producción if any */}
-                        {item.detalleActual.length > 0 && (
-                          <div className="px-2 py-1 rounded bg-[#12161F] border border-[#2D3748] text-[10.5px] text-[#CBD5E0] flex flex-wrap gap-x-2 gap-y-0.5">
-                            <span className="text-[#A0AEC0]">Registrado ahora:</span>
-                            {item.detalleActual.map((d, di) => (
-                              <span key={di} className="font-['IBM_Plex_Mono',monospace]">
-                                {d.descripcion} ({d.cantidad.toLocaleString('es-PE')} u)
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Multi-model distribution panel with strict cap */}
-                        {est.incluir && item.requiereCuadrarModelos && (cantidadObjetivo > 0 || mermaObjetivo > 0) && (
-                          <div className="bg-[#12161F] border border-[#F2A93B]/50 rounded-xl p-2.5 space-y-2">
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span className="text-[11px] font-bold text-[#F6AD55]">
-                                Cuadrar modelos de OP {item.opCatalogo || item.op} (máx.{' '}
-                                {cantidadObjetivo > 0
-                                  ? `${cantidadObjetivo.toLocaleString('es-PE')} u`
-                                  : `${mermaObjetivo.toLocaleString('es-PE')} merma`}
-                                ):
-                              </span>
-                              <div className="flex items-center gap-2 font-['IBM_Plex_Mono',monospace] text-[11px]">
-                                {cantidadObjetivo > 0 && (
-                                  <>
-                                    <span className="text-[#CBD5E0]">
-                                      Asignado: <strong className="text-white">{totalCantAsig.toLocaleString('es-PE')}</strong>
+                                  className="accent-[#F2A93B] w-4 h-4 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
+                                      {item.maquinaNombre}
                                     </span>
-                                    {restanteCant === 0 ? (
-                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#38A169]/20 text-[#68D391] font-bold">
-                                        <CheckCircle2 size={11} /> Cuadrado
-                                      </span>
-                                    ) : (
-                                      <span className="px-1.5 py-0.5 rounded bg-[#F2A93B]/20 text-[#F6AD55] font-bold">
-                                        Falta: {restanteCant.toLocaleString('es-PE')} u
+                                    {item.opCatalogo && (
+                                      <span className="font-['IBM_Plex_Mono',monospace] text-[#F6AD55] font-bold">
+                                        OP {item.opCatalogo}
                                       </span>
                                     )}
-                                  </>
-                                )}
-                                {totalCantAsig > 0 && (
+                                    <span className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${badgeEstado.cls}`}>
+                                      {badgeEstado.txt}
+                                    </span>
+                                    {item.faltaDesgloseEnProd && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F2A93B]/25 border border-[#F2A93B] text-[#F6AD55] font-bold">
+                                        Falta asignar modelos
+                                      </span>
+                                    )}
+                                    {item.esMultiModelo && item.modeloIdxTareo < 0 && item.tipoProducto !== 'pp' && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F2A93B]/20 border border-[#F2A93B]/40 text-[#F6AD55] font-bold">
+                                        {item.modelosOpciones.length} modelos
+                                      </span>
+                                    )}
+                                    {item.esMultiModelo && item.modeloIdxTareo < 0 && item.tipoProducto === 'pp' && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          setForzarModelosProd((prev) => ({
+                                            ...prev,
+                                            [item.key]: !prev[item.key],
+                                          }));
+                                        }}
+                                        className="text-[10px] px-1.5 py-0.5 rounded bg-[#2B6CB0]/25 border border-[#63B3ED]/40 text-[#93C5FD] hover:text-white font-semibold cursor-pointer"
+                                      >
+                                        {forzarModelosProd[item.key]
+                                          ? 'PP · Desglosando modelos'
+                                          : `PP · Todos (${item.modelosOpciones.length} mod.) · ¿Desglosar?`}
+                                      </button>
+                                    )}
+                                    {item.op && !item.enCatalogo && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2D3748] text-[#A0AEC0]">
+                                        OP no en catálogo
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-[#A0AEC0] flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5">
+                                    <span>
+                                      Tareo:{' '}
+                                      <strong className="text-white font-['IBM_Plex_Mono',monospace]">
+                                        {item.tareoCantidad.toLocaleString('es-PE')} u
+                                      </strong>
+                                      {item.tareoMerma > 0 && ` / ${item.tareoMerma} m`}
+                                    </span>
+                                    {(item.actualCantidad > 0 || item.actualMerma > 0) && (
+                                      <span>
+                                        Ya en Producción:{' '}
+                                        <strong className="text-[#93C5FD] font-['IBM_Plex_Mono',monospace]">
+                                          {item.actualCantidad.toLocaleString('es-PE')} u
+                                        </strong>
+                                        {item.actualMerma > 0 && ` / ${item.actualMerma} m`}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </label>
+
+                              {est.incluir && (item.estado === 'incremento' || item.estado === 'mayor_en_prod') && (
+                                <div className="inline-flex p-0.5 bg-[#12161F] rounded-lg border border-[#2D3748] text-[10px] shrink-0">
+                                  {item.estado === 'incremento' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setProdEstados((prev) => ({
+                                          ...prev,
+                                          [item.key]: {
+                                            ...est,
+                                            accion: 'agregar',
+                                            mermaEditadaManual: false,
+                                          },
+                                        }))
+                                      }
+                                      className={`py-0.5 px-2 rounded cursor-pointer font-semibold ${
+                                        est.accion === 'agregar'
+                                          ? 'bg-[#2B6CB0] text-white'
+                                          : 'text-[#A0AEC0] hover:text-white'
+                                      }`}
+                                    >
+                                      Solo +{item.deltaCantidad.toLocaleString('es-PE')}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => limpiarModelosItem(item)}
-                                    className="text-[10px] text-[#A0AEC0] hover:text-[#FC8181] underline cursor-pointer font-sans"
-                                  >
-                                    Limpiar
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="space-y-1.5">
-                              {item.modelosOpciones.map((mo) => {
-                                const valCant = est.cantPorModelo[mo.modeloIdx] || 0;
-                                const valMerma = est.mermaPorModelo[mo.modeloIdx] || 0;
-                                const maxParaEste = valCant + restanteCant;
-                                const maxMermaParaEste = valMerma + restanteMerma;
-                                const bloqueadoCant = restanteCant === 0 && valCant === 0;
-
-                                return (
-                                  <div
-                                    key={mo.modeloIdx}
-                                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 rounded-lg border ${
-                                      valCant > 0 || valMerma > 0
-                                        ? 'bg-[#232A38] border-[#F2A93B]/50'
-                                        : 'bg-[#1A202C]/70 border-[#2D3748]'
+                                    onClick={() =>
+                                      setProdEstados((prev) => ({
+                                        ...prev,
+                                        [item.key]: {
+                                          ...est,
+                                          accion: 'reemplazar',
+                                          mermaEditadaManual: false,
+                                        },
+                                      }))
+                                    }
+                                    className={`py-0.5 px-2 rounded cursor-pointer font-semibold ${
+                                      est.accion === 'reemplazar'
+                                        ? 'bg-[#F2A93B] text-[#12161F]'
+                                        : 'text-[#A0AEC0] hover:text-white'
                                     }`}
                                   >
-                                    <div className="min-w-0 flex-1">
-                                      <div className="text-xs font-bold text-white truncate">
-                                        {mo.nombre}
-                                      </div>
-                                      <div className="text-[10px] text-[#A0AEC0] flex flex-wrap gap-2">
-                                        {mo.sap && <span className="font-['IBM_Plex_Mono',monospace]">SAP {mo.sap}</span>}
-                                        {mo.cantidadTotal > 0 && (
-                                          <span className="font-['IBM_Plex_Mono',monospace]">
-                                            Meta: {mo.cantidadTotal.toLocaleString('es-PE')} u
+                                    Reemplazar ({item.tareoCantidad.toLocaleString('es-PE')})
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {item.detalleActual.length > 0 && (
+                              <div className="px-2 py-1 rounded bg-[#12161F] border border-[#2D3748] text-[10.5px] text-[#CBD5E0] flex flex-wrap gap-x-2 gap-y-0.5">
+                                <span className="text-[#A0AEC0]">Registrado ahora:</span>
+                                {item.detalleActual.map((d, di) => (
+                                  <span key={di} className="font-['IBM_Plex_Mono',monospace]">
+                                    {d.descripcion} ({d.cantidad.toLocaleString('es-PE')} u)
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {est.incluir && itemDebeCuadrarModelos(item) && (cantidadObjetivo > 0 || mermaObjetivo > 0) && (
+                              <div className="bg-[#12161F] border border-[#F2A93B]/50 rounded-xl p-2.5 space-y-2">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <span className="text-[11px] font-bold text-[#F6AD55]">
+                                    Cuadrar modelos de OP {item.opCatalogo || item.op} (máx.{' '}
+                                    {cantidadObjetivo > 0
+                                      ? `${cantidadObjetivo.toLocaleString('es-PE')} u`
+                                      : `${mermaObjetivo.toLocaleString('es-PE')} merma`}
+                                    ):
+                                  </span>
+                                  <div className="flex items-center gap-2 font-['IBM_Plex_Mono',monospace] text-[11px]">
+                                    {cantidadObjetivo > 0 && (
+                                      <>
+                                        <span className="text-[#CBD5E0]">
+                                          Asignado: <strong className="text-white">{totalCantAsig.toLocaleString('es-PE')}</strong>
+                                        </span>
+                                        {restanteCant === 0 ? (
+                                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#38A169]/20 text-[#68D391] font-bold">
+                                            <CheckCircle2 size={11} /> Cuadrado
+                                          </span>
+                                        ) : (
+                                          <span className="px-1.5 py-0.5 rounded bg-[#F2A93B]/20 text-[#F6AD55] font-bold">
+                                            Falta: {restanteCant.toLocaleString('es-PE')} u
                                           </span>
                                         )}
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {cantidadObjetivo > 0 && (
-                                        <>
-                                          <input
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={0}
-                                            max={maxParaEste}
-                                            disabled={bloqueadoCant}
-                                            value={valCant > 0 ? valCant : ''}
-                                            onChange={(e) => {
-                                              const n = parseInt(e.target.value, 10);
-                                              actualizarCantModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
-                                            }}
-                                            placeholder={bloqueadoCant ? 'Lleno (0)' : `Máx ${maxParaEste.toLocaleString('es-PE')}`}
-                                            className="w-28 py-1 px-2 rounded-lg border border-[#4A5568] bg-[#12161F] text-white font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#F2A93B] disabled:opacity-45"
-                                          />
-                                          {restanteCant > 0 && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                actualizarCantModelo(item, mo.modeloIdx, valCant + restanteCant)
-                                              }
-                                              className="py-1 px-2 rounded-lg bg-[#2B6CB0]/30 hover:bg-[#2B6CB0]/50 border border-[#63B3ED]/40 text-[#93C5FD] text-[10px] font-bold cursor-pointer"
-                                              title={`Asignar los ${restanteCant.toLocaleString('es-PE')} u restantes a este modelo`}
-                                            >
-                                              +{restanteCant.toLocaleString('es-PE')}
-                                            </button>
-                                          )}
-                                        </>
-                                      )}
-
-                                      {mermaObjetivo > 0 && (
-                                        <input
-                                          type="number"
-                                          inputMode="numeric"
-                                          min={0}
-                                          max={maxMermaParaEste}
-                                          disabled={restanteMerma === 0 && valMerma === 0}
-                                          value={valMerma > 0 ? valMerma : ''}
-                                          onChange={(e) => {
-                                            const n = parseInt(e.target.value, 10);
-                                            actualizarMermaModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
-                                          }}
-                                          placeholder="Merma"
-                                          title={`Merma para ${mo.nombre} (máx. ${maxMermaParaEste})`}
-                                          className="w-16 py-1 px-1.5 rounded-lg border border-[#E53E3E]/40 bg-[#12161F] text-[#FC8181] font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#E53E3E] disabled:opacity-45"
-                                        />
-                                      )}
-                                    </div>
+                                      </>
+                                    )}
+                                    {totalCantAsig > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => limpiarModelosItem(item)}
+                                        className="text-[10px] text-[#A0AEC0] hover:text-[#FC8181] underline cursor-pointer font-sans"
+                                      >
+                                        Limpiar
+                                      </button>
+                                    )}
                                   </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                                </div>
 
-              {/* Orders without production that have multiple models -> select active model */}
-              {ordenesQueRequierenRevision.length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#F6AD55]">
-                    <AlertTriangle size={13} />
-                    <span>Órdenes sin producción todavía: elige qué modelo se está produciendo</span>
-                  </div>
+                                <div className="space-y-1.5">
+                                  {item.modelosOpciones.map((mo) => {
+                                    const valCant = est.cantPorModelo[mo.modeloIdx] || 0;
+                                    const valMerma = est.mermaPorModelo[mo.modeloIdx] || 0;
+                                    const maxParaEste = valCant + restanteCant;
+                                    const maxMermaParaEste = valMerma + restanteMerma;
+                                    const bloqueadoCant = restanteCant === 0 && valCant === 0;
 
-                  {ordenesQueRequierenRevision.map((ord) => {
-                    const estOrd = ordenEstados[ord.key] || { incluir: true, modeloIdx: -1 };
-                    return (
-                      <div
-                        key={ord.key}
-                        className={`rounded-xl border p-2.5 space-y-2 ${
-                          estOrd.incluir && estOrd.modeloIdx < 0
-                            ? 'bg-[#1A202C] border-[#F2A93B]'
-                            : 'bg-[#1A202C] border-[#4A5568]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={estOrd.incluir}
-                              onChange={(e) =>
-                                setOrdenEstados((prev) => ({
-                                  ...prev,
-                                  [ord.key]: { ...estOrd, incluir: e.target.checked },
-                                }))
-                              }
-                              className="accent-[#F2A93B] w-4 h-4"
-                            />
-                            <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
-                              {ord.maquinaNombre}
-                            </span>
-                            <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F6AD55]">
-                              OP {ord.opCatalogo || ord.op}
-                            </span>
-                            {ord.yaAsignadaEnTurno && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2B6CB0]/25 text-[#93C5FD] border border-[#63B3ED]/40 font-semibold">
-                                Ya en Producción
-                              </span>
+                                    return (
+                                      <div
+                                        key={mo.modeloIdx}
+                                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 rounded-lg border ${
+                                          valCant > 0 || valMerma > 0
+                                            ? 'bg-[#232A38] border-[#F2A93B]/50'
+                                            : 'bg-[#1A202C]/70 border-[#2D3748]'
+                                        }`}
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <div className="text-xs font-bold text-white truncate">
+                                            {mo.nombre}
+                                          </div>
+                                          <div className="text-[10px] text-[#A0AEC0] flex flex-wrap gap-2">
+                                            {mo.sap && <span className="font-['IBM_Plex_Mono',monospace]">SAP {mo.sap}</span>}
+                                            {mo.cantidadTotal > 0 && (
+                                              <span className="font-['IBM_Plex_Mono',monospace]">
+                                                Meta: {mo.cantidadTotal.toLocaleString('es-PE')} u
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          {cantidadObjetivo > 0 && (
+                                            <>
+                                              <input
+                                                type="number"
+                                                inputMode="numeric"
+                                                min={0}
+                                                max={maxParaEste}
+                                                disabled={bloqueadoCant}
+                                                value={valCant > 0 ? valCant : ''}
+                                                onChange={(e) => {
+                                                  const n = parseInt(e.target.value, 10);
+                                                  actualizarCantModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
+                                                }}
+                                                placeholder={bloqueadoCant ? 'Lleno (0)' : `Máx ${maxParaEste.toLocaleString('es-PE')}`}
+                                                className="w-28 py-1 px-2 rounded-lg border border-[#4A5568] bg-[#12161F] text-white font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#F2A93B] disabled:opacity-45"
+                                              />
+                                              {restanteCant > 0 && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    actualizarCantModelo(item, mo.modeloIdx, valCant + restanteCant)
+                                                  }
+                                                  className="py-1 px-2 rounded-lg bg-[#2B6CB0]/30 hover:bg-[#2B6CB0]/50 border border-[#63B3ED]/40 text-[#93C5FD] text-[10px] font-bold cursor-pointer"
+                                                  title={`Asignar los ${restanteCant.toLocaleString('es-PE')} u restantes a este modelo`}
+                                                >
+                                                  +{restanteCant.toLocaleString('es-PE')}
+                                                </button>
+                                              )}
+                                            </>
+                                          )}
+
+                                          {mermaObjetivo > 0 && (
+                                            <input
+                                              type="number"
+                                              inputMode="numeric"
+                                              min={0}
+                                              max={maxMermaParaEste}
+                                              disabled={restanteMerma === 0 && valMerma === 0}
+                                              value={valMerma > 0 ? valMerma : ''}
+                                              onChange={(e) => {
+                                                const n = parseInt(e.target.value, 10);
+                                                actualizarMermaModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
+                                              }}
+                                              placeholder="Merma"
+                                              title={`Merma para ${mo.nombre} (máx. ${maxMermaParaEste})`}
+                                              className="w-16 py-1 px-1.5 rounded-lg border border-[#E53E3E]/40 bg-[#12161F] text-[#FC8181] font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#E53E3E] disabled:opacity-45"
+                                            />
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                             )}
-                          </label>
-                          {ord.personal && (
-                            <span className="text-[10.5px] text-[#A0AEC0]">{ord.personal}</span>
-                          )}
-                        </div>
+                          </div>
+                        );
+                      }
 
-                        {estOrd.incluir && (
-                          <div className="flex flex-wrap gap-1.5 pt-0.5">
-                            {ord.modelosOpciones.map((mo) => {
-                              const seleccionado = estOrd.modeloIdx === mo.modeloIdx;
-                              return (
-                                <button
-                                  key={mo.modeloIdx}
-                                  type="button"
-                                  onClick={() =>
+                      if (entry.tipo === 'orden') {
+                        const ord = entry.ord;
+                        const estOrd = ordenEstados[ord.key] || { incluir: true, modeloIdx: -1 };
+                        const mostrarSelectorModelo =
+                          estOrd.incluir &&
+                          ord.esMultiModelo &&
+                          (ord.tipoProducto !== 'pp' || Boolean(forzarModelosOrden[ord.key]));
+                        const faltaElegir = mostrarSelectorModelo && ord.modeloIdxTareo < 0 && estOrd.modeloIdx < 0;
+
+                        return (
+                          <div
+                            key={entry.id}
+                            className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+                              !estOrd.incluir
+                                ? 'bg-[#12161F]/70 border-[#2D3748] opacity-75'
+                                : faltaElegir
+                                ? 'bg-[#1A202C] border-[#F2A93B]'
+                                : 'bg-[#1A202C] border-[#4A5568]'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2 flex-wrap">
+                              <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={estOrd.incluir}
+                                  onChange={(e) =>
                                     setOrdenEstados((prev) => ({
                                       ...prev,
-                                      [ord.key]: { ...estOrd, modeloIdx: mo.modeloIdx },
+                                      [ord.key]: { ...estOrd, incluir: e.target.checked },
                                     }))
                                   }
-                                  className={`py-1 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
-                                    seleccionado
-                                      ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B] font-bold'
-                                      : 'bg-[#12161F] text-[#CBD5E0] border-[#4A5568] hover:border-[#F2A93B]/60'
-                                  }`}
-                                >
-                                  <span>{mo.nombre}</span>
-                                  {mo.cantidadTotal > 0 && (
-                                    <span className="ml-1 text-[10px] opacity-85 font-['IBM_Plex_Mono',monospace]">
-                                      ({mo.cantidadTotal.toLocaleString('es-PE')} u)
+                                  className="accent-[#F2A93B] w-4 h-4 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
+                                      {ord.maquinaNombre}
                                     </span>
+                                    <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F6AD55]">
+                                      OP {ord.opCatalogo || ord.op}
+                                    </span>
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2D3748] text-[#CBD5E0] border border-[#4A5568] font-semibold">
+                                      0 u · Sin producción
+                                    </span>
+                                    {ord.yaAsignadaEnTurno && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2B6CB0]/25 text-[#93C5FD] border border-[#63B3ED]/40 font-semibold">
+                                        Ya en Producción
+                                      </span>
+                                    )}
+                                    {ord.esMultiModelo && ord.tipoProducto !== 'pp' && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F2A93B]/20 border border-[#F2A93B]/40 text-[#F6AD55] font-bold">
+                                        {ord.modelosOpciones.length} modelos · Elegir
+                                      </span>
+                                    )}
+                                    {ord.esMultiModelo && ord.tipoProducto === 'pp' && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          setForzarModelosOrden((prev) => ({
+                                            ...prev,
+                                            [ord.key]: !prev[ord.key],
+                                          }));
+                                        }}
+                                        className="text-[10px] px-1.5 py-0.5 rounded bg-[#2B6CB0]/25 border border-[#63B3ED]/40 text-[#93C5FD] hover:text-white font-semibold cursor-pointer"
+                                      >
+                                        {forzarModelosOrden[ord.key]
+                                          ? 'PP · Eligiendo modelo'
+                                          : `PP · Todos (${ord.modelosOpciones.length} mod.) · ¿Elegir?`}
+                                      </button>
+                                    )}
+                                    {!ord.enCatalogo && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2D3748] text-[#A0AEC0]">
+                                        OP no en catálogo
+                                      </span>
+                                    )}
+                                  </div>
+                                  {(ord.personal || ord.motivoParada) && (
+                                    <div className="text-[10.5px] text-[#A0AEC0] flex flex-wrap gap-x-2 mt-0.5">
+                                      {ord.personal && <span>{ord.personal}</span>}
+                                      {ord.motivoParada && <span className="text-[#FC8181]">Parada: {ord.motivoParada}</span>}
+                                    </div>
                                   )}
-                                </button>
-                              );
-                            })}
+                                </div>
+                              </label>
+                            </div>
+
+                            {mostrarSelectorModelo && (
+                              <div className="bg-[#12161F] border border-[#F2A93B]/40 rounded-xl p-2 space-y-1.5">
+                                <div className="text-[10.5px] font-semibold text-[#F6AD55]">
+                                  Elige qué modelo se está produciendo en {ord.maquinaNombre}:
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {ord.modelosOpciones.map((mo) => {
+                                    const seleccionado = estOrd.modeloIdx === mo.modeloIdx;
+                                    return (
+                                      <button
+                                        key={mo.modeloIdx}
+                                        type="button"
+                                        onClick={() =>
+                                          setOrdenEstados((prev) => ({
+                                            ...prev,
+                                            [ord.key]: { ...estOrd, modeloIdx: mo.modeloIdx },
+                                          }))
+                                        }
+                                        className={`py-1 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                                          seleccionado
+                                            ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B] font-bold'
+                                            : 'bg-[#1A202C] text-[#CBD5E0] border-[#4A5568] hover:border-[#F2A93B]/60'
+                                        }`}
+                                      >
+                                        <span>{mo.nombre}</span>
+                                        {mo.cantidadTotal > 0 && (
+                                          <span className="ml-1 text-[10px] opacity-85 font-['IBM_Plex_Mono',monospace]">
+                                            ({mo.cantidadTotal.toLocaleString('es-PE')} u)
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                        );
+                      }
+
+                      // Machine without OP or production
+                      const tm = entry.tm;
+                      return (
+                        <div
+                          key={entry.id}
+                          className="rounded-xl border border-[#2D3748] bg-[#1A202C]/70 p-2.5 flex items-center justify-between gap-2 flex-wrap"
+                        >
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
+                              {tm.nombre}
+                            </span>
+                            {tm.codigo && (
+                              <span className="text-[10px] font-['IBM_Plex_Mono',monospace] text-[#A0AEC0]">
+                                ({tm.codigo})
+                              </span>
+                            )}
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2D3748] text-[#A0AEC0] border border-[#4A5568]">
+                              {tm.activa === false ? 'Inactiva en Tareo' : 'Activa · Sin OP'}
+                            </span>
+                            {tm.motivoParada && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#E53E3E]/15 text-[#FC8181] border border-[#E53E3E]/30">
+                                {tm.motivoParada}
+                              </span>
+                            )}
+                          </div>
+                          {tm.personal && <span className="text-[10.5px] text-[#A0AEC0]">{tm.personal}</span>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
               {/* Validation Alert Banner */}
               {erroresValidacion.length > 0 && (

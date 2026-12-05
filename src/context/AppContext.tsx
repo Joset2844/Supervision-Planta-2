@@ -482,6 +482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tipoTurno: metaTurno.tipo,
         resumen: generarReporteProduccion(maquinas, turno, catalogo),
         filas,
+        turno: JSON.parse(JSON.stringify(turno)),
       },
       ...historial,
     ].slice(0, 30);
@@ -569,6 +570,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             tipoTurno: metaTurno.tipo,
             resumen: generarReporteProduccion(maquinas, turno, catalogo),
             filas,
+            turno: JSON.parse(JSON.stringify(turno)),
           };
           setHistorial((prev) => [copiaLocal, ...prev].slice(0, 30));
 
@@ -606,6 +608,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           tipoTurno: metaTurno.tipo,
           resumen: generarReporteProduccion(maquinas, turno, catalogo),
           filas,
+          turno: JSON.parse(JSON.stringify(turno)),
         };
         setHistorial((prev) => [copiaLocal, ...prev].slice(0, 30));
 

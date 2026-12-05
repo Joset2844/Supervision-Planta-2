@@ -24,6 +24,7 @@ import {
   TrendingUp,
   ListChecks,
   CheckSquare,
+  ArrowRight,
 } from 'lucide-react';
 import {
   getSupabaseConfig,
@@ -39,13 +40,31 @@ import {
   imprimirTurnoFormatoExcel,
 } from '../../services/excel';
 import { exportarPdfEficienciaVasosDesdeFilas } from '../../services/pdfEficiencia';
+import {
+  prepararCopiaTurnoDesdeHistorial,
+  resumenPrevioTurnoHistorial,
+  FuenteTurnoHistorial,
+  ResumenPrevioHistorial,
+} from '../../services/historialRestore';
 import { TurnoDBRow, FilaTurnoExcel } from '../../types';
 import { HistorialOpTab } from './HistorialOpTab';
 import { HistorialMaquinaTab } from './HistorialMaquinaTab';
 import { AdminGestionMasivaView } from './AdminGestionMasivaView';
 
 export const HistorialDBView: React.FC = () => {
-  const { session, setSession, showToast, catalogo, maquinas, subTabHistorial } = useApp();
+  const {
+    session,
+    setSession,
+    showToast,
+    catalogo,
+    maquinas,
+    setMaquinas,
+    turno: turnoActivo,
+    setTurno,
+    setMetaTurno,
+    setActiveTab,
+    subTabHistorial,
+  } = useApp();
 
   // Login form (unauthenticated screen is strictly login-only)
   const [hdbUser, setHdbUser] = useState('');
@@ -114,6 +133,14 @@ export const HistorialDBView: React.FC = () => {
     fechaDestino: string;
     tipoDestino: string;
     autorEmail: string;
+  } | null>(null);
+  const [modalCopiarAProduccion, setModalCopiarAProduccion] = useState<{
+    fuente: FuenteTurnoHistorial;
+    etiqueta: string;
+    resumen: ResumenPrevioHistorial;
+    soloActivarDelTurno: boolean;
+    incluirAvances: boolean;
+    copiarFechaYTurno: boolean;
   } | null>(null);
 
   // Admin bulk audit & shift multi-delete states
@@ -606,6 +633,55 @@ export const HistorialDBView: React.FC = () => {
     }
   };
 
+  const abrirModalCopiarAProduccion = (fuente: FuenteTurnoHistorial, etiquetaCustom?: string) => {
+    const resumen = resumenPrevioTurnoHistorial(fuente, maquinas);
+    if (resumen.maquinasCount === 0) {
+      showToast('error', 'Este turno no tiene máquinas ni filas registradas para copiar');
+      return;
+    }
+    const etiqueta =
+      etiquetaCustom ||
+      `${fuente.fecha ? fechaCorta(fuente.fecha) : 'Turno'} · ${fuente.tipo === 'noche' ? 'Noche' : 'Día'}`;
+    setModalCopiarAProduccion({
+      fuente,
+      etiqueta,
+      resumen,
+      soloActivarDelTurno: true,
+      incluirAvances: true,
+      copiarFechaYTurno: false,
+    });
+  };
+
+  const ejecutarCopiarAProduccion = () => {
+    if (!modalCopiarAProduccion) return;
+    const { fuente, soloActivarDelTurno, incluirAvances, copiarFechaYTurno } = modalCopiarAProduccion;
+    const res = prepararCopiaTurnoDesdeHistorial({
+      fuente,
+      maquinasActuales: maquinas,
+      catalogo,
+      opciones: {
+        soloActivarDelTurno,
+        incluirAvances,
+      },
+    });
+
+    setMaquinas(res.maquinasSiguientes);
+    setTurno(res.turnoSiguiente);
+    if (copiarFechaYTurno && fuente.fecha) {
+      setMetaTurno({
+        fecha: fuente.fecha,
+        tipo: fuente.tipo === 'noche' ? 'noche' : 'dia',
+      });
+    }
+
+    setModalCopiarAProduccion(null);
+    showToast(
+      'ok',
+      `Copiado a Producción: ${res.resumen.maquinasActivas} máq. activas · ${res.resumen.totalUnidades.toLocaleString('es-PE')} u`
+    );
+    setActiveTab('produccion');
+  };
+
   // Delete single version
   const handleEliminarVersion = (id: string, totalU: number) => {
     if (!esAdmin) return;
@@ -945,6 +1021,27 @@ export const HistorialDBView: React.FC = () => {
                       className="bg-[#38A169] text-white py-2 px-3 rounded-xl text-xs font-bold cursor-pointer min-h-[38px]"
                     >
                       Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        abrirModalCopiarAProduccion(
+                          {
+                            fecha: versionesTurnoActual.fecha,
+                            tipo: versionesTurnoActual.tipo,
+                            filas: it.filas,
+                            turno: it.turno,
+                          },
+                          `${fechaCorta(versionesTurnoActual.fecha)} · ${
+                            versionesTurnoActual.tipo === 'noche' ? 'Noche' : 'Día'
+                          } (${it.etiqueta})`
+                        )
+                      }
+                      className="bg-[#2B6CB0] hover:bg-[#3182CE] text-white py-2 px-3 rounded-xl text-xs font-bold cursor-pointer min-h-[38px] flex items-center gap-1"
+                      title="Traer esta versión a la pestaña Producción"
+                    >
+                      <ArrowRight size={14} />
+                      <span>A Producción</span>
                     </button>
                     <button
                       type="button"
@@ -1606,6 +1703,18 @@ export const HistorialDBView: React.FC = () => {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        abrirModalCopiarAProduccion(rec);
+                      }}
+                      className="py-1 px-2 text-[#63B3ED] bg-[#2B6CB0]/20 hover:bg-[#2B6CB0]/35 border border-[#63B3ED]/40 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-[11px] sm:text-xs font-semibold"
+                      title="Copiar máquinas activas y todo lo registrado hacia Producción"
+                    >
+                      <Copy size={13} />
+                      <span className="hidden sm:inline">A Producción</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
                         handleDescargarPdfEficiencia(rec);
                       }}
                       className="py-1 px-2 text-[#10B981] bg-[#10B981]/15 hover:bg-[#10B981]/25 border border-[#10B981]/30 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-[11px] sm:text-xs font-semibold"
@@ -1642,6 +1751,15 @@ export const HistorialDBView: React.FC = () => {
                       className="flex-1 sm:flex-initial bg-[#F2A93B] text-[#12161F] py-1.5 px-3 rounded-lg text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105 active:scale-95"
                     >
                       {puedeEditar ? 'Ver / Editar' : 'Ver Turno'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => abrirModalCopiarAProduccion(rec)}
+                      className="flex-1 sm:flex-initial bg-[#2B6CB0] hover:bg-[#3182CE] text-white py-1.5 px-3 rounded-lg text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer active:scale-95 flex items-center justify-center gap-1.5 shadow-sm"
+                      title="Traer todas las máquinas activas y lo registrado de este turno hacia Producción"
+                    >
+                      <ArrowRight size={14} />
+                      <span>Copiar a Producción</span>
                     </button>
                     <button
                       type="button"
@@ -2018,6 +2136,159 @@ export const HistorialDBView: React.FC = () => {
                 className="flex-1 bg-[#F2A93B] text-[#12161F] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer shadow-md min-h-[42px]"
               >
                 Continuar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Copiar Turno del Historial a Producción */}
+      {modalCopiarAProduccion && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4 backdrop-blur-xs">
+          <div className="bg-[#1A202C] border border-[#63B3ED]/50 rounded-2xl p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[#2D3748] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#2B6CB0]/25 text-[#63B3ED] border border-[#63B3ED]/40 flex items-center justify-center shrink-0">
+                  <Copy size={18} />
+                </div>
+                <div>
+                  <h3 className="text-white font-['Oswald',sans-serif] text-base sm:text-lg font-bold tracking-wide uppercase m-0 leading-tight">
+                    Copiar Turno a Producción
+                  </h3>
+                  <span className="text-xs font-['IBM_Plex_Mono',monospace] text-[#F6AD55] font-bold">
+                    {modalCopiarAProduccion.etiqueta}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalCopiarAProduccion(null)}
+                className="text-[#A0AEC0] hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="bg-[#12161F] border border-[#2D3748] rounded-xl p-3 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[#A0AEC0]">Máquinas activas a traer:</span>
+                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
+                  {modalCopiarAProduccion.resumen.maquinasCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#A0AEC0]">Registros / avances:</span>
+                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#63B3ED]">
+                  {modalCopiarAProduccion.resumen.registrosCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#A0AEC0]">Total producido:</span>
+                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F2A93B]">
+                  {modalCopiarAProduccion.resumen.totalUnidades.toLocaleString('es-PE')} u
+                  {modalCopiarAProduccion.resumen.totalMerma > 0
+                    ? ` (merma ${modalCopiarAProduccion.resumen.totalMerma.toLocaleString('es-PE')})`
+                    : ''}
+                </span>
+              </div>
+              {modalCopiarAProduccion.resumen.maquinasNomes.length > 0 && (
+                <div className="pt-1.5 border-t border-[#2D3748] text-[11px] text-[#CBD5E0] leading-snug">
+                  <span className="text-[#A0AEC0] block mb-0.5">Máquinas:</span>
+                  <span className="line-clamp-3">
+                    {modalCopiarAProduccion.resumen.maquinasNomes.join(', ')}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 text-xs text-[#CBD5E0]">
+              <label className="flex items-start gap-2.5 cursor-pointer bg-[#232A38]/70 p-2.5 rounded-xl border border-[#2D3748] hover:border-[#4A5568]">
+                <input
+                  type="checkbox"
+                  checked={modalCopiarAProduccion.incluirAvances}
+                  onChange={(e) =>
+                    setModalCopiarAProduccion({
+                      ...modalCopiarAProduccion,
+                      incluirAvances: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#F2A93B] cursor-pointer shrink-0"
+                />
+                <span>
+                  <strong className="text-white block">Incluir todo lo registrado (avances, cantidades y merma)</strong>
+                  <span className="text-[11px] text-[#A0AEC0]">
+                    Si lo desmarcas, solo copia máquinas, OPs, personal, paradas y observaciones con avances en 0.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 cursor-pointer bg-[#232A38]/70 p-2.5 rounded-xl border border-[#2D3748] hover:border-[#4A5568]">
+                <input
+                  type="checkbox"
+                  checked={modalCopiarAProduccion.soloActivarDelTurno}
+                  onChange={(e) =>
+                    setModalCopiarAProduccion({
+                      ...modalCopiarAProduccion,
+                      soloActivarDelTurno: e.target.checked,
+                    })
+                  }
+                  className="mt-0.5 w-4 h-4 accent-[#F2A93B] cursor-pointer shrink-0"
+                />
+                <span>
+                  <strong className="text-white block">Activar solo las máquinas de este turno</strong>
+                  <span className="text-[11px] text-[#A0AEC0]">
+                    Las demás máquinas se desactivan en Producción para reflejar exactamente este turno.
+                  </span>
+                </span>
+              </label>
+
+              {modalCopiarAProduccion.fuente.fecha && (
+                <label className="flex items-start gap-2.5 cursor-pointer bg-[#232A38]/70 p-2.5 rounded-xl border border-[#2D3748] hover:border-[#4A5568]">
+                  <input
+                    type="checkbox"
+                    checked={modalCopiarAProduccion.copiarFechaYTurno}
+                    onChange={(e) =>
+                      setModalCopiarAProduccion({
+                        ...modalCopiarAProduccion,
+                        copiarFechaYTurno: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 w-4 h-4 accent-[#F2A93B] cursor-pointer shrink-0"
+                  />
+                  <span>
+                    <strong className="text-white block">
+                      Usar también fecha y turno original ({fechaCorta(modalCopiarAProduccion.fuente.fecha)} ·{' '}
+                      {modalCopiarAProduccion.fuente.tipo === 'noche' ? 'Noche' : 'Día'})
+                    </strong>
+                    <span className="text-[11px] text-[#A0AEC0]">
+                      Déjalo sin marcar si estás pegando este turno sobre la fecha/turno actual.
+                    </span>
+                  </span>
+                </label>
+              )}
+            </div>
+
+            {turnoActivo.some((t) => (t.registros || []).length > 0 || Boolean(t.op)) && (
+              <p className="text-[11px] text-[#F6AD55] bg-[#3A2E1B]/70 border border-[#F2A93B]/40 rounded-lg p-2.5 m-0">
+                Aviso: Esta acción reemplazará las tarjetas y avances que tienes actualmente en Producción.
+              </p>
+            )}
+
+            <div className="flex items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setModalCopiarAProduccion(null)}
+                className="flex-1 bg-[#232A38] text-[#CBD5E0] hover:text-white py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold border border-[#4A5568] cursor-pointer min-h-[42px]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={ejecutarCopiarAProduccion}
+                className="flex-1 bg-[#F2A93B] text-[#12161F] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105 shadow-md min-h-[42px] flex items-center justify-center gap-1.5"
+              >
+                <ArrowRight size={15} />
+                <span>Copiar y Abrir</span>
               </button>
             </div>
           </div>

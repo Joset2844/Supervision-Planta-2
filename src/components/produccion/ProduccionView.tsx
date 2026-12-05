@@ -56,12 +56,19 @@ import {
 import { HistorialOpModal } from './HistorialOpModal';
 import { HistorialMaquinaModal } from './HistorialMaquinaModal';
 import { CargarTareoModal } from './CargarTareoModal';
+import {
+  prepararCopiaTurnoDesdeHistorial,
+  resumenPrevioTurnoHistorial,
+  ResumenPrevioHistorial,
+} from '../../services/historialRestore';
+import { HistorialTurnoLocal } from '../../types';
 
 const MOTIVOS_PARADA = ['Mantenimiento', 'Falta de personal', 'Desglose', 'Calibración'];
 
 export const ProduccionView: React.FC = () => {
   const {
     maquinas,
+    setMaquinas,
     turno,
     setTurno,
     catalogo,
@@ -92,6 +99,13 @@ export const ProduccionView: React.FC = () => {
   const [opHistorialAbierta, setOpHistorialAbierta] = useState<{ op: string; modeloIdx?: number } | null>(null);
   const [maquinaHistorialAbierta, setMaquinaHistorialAbierta] = useState<Maquina | null>(null);
   const [modalCargarTareoOpen, setModalCargarTareoOpen] = useState(false);
+  const [modalCopiarLocalProd, setModalCopiarLocalProd] = useState<{
+    item: HistorialTurnoLocal;
+    etiqueta: string;
+    resumen: ResumenPrevioHistorial;
+    soloActivarDelTurno: boolean;
+    incluirAvances: boolean;
+  } | null>(null);
 
   // DB save & auth states
   const [guardandoDB, setGuardandoDB] = useState(false);
@@ -987,6 +1001,35 @@ export const ProduccionView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
+                            const resumen = resumenPrevioTurnoHistorial(
+                              {
+                                fecha: h.fechaTurno,
+                                tipo: h.tipoTurno,
+                                filas: h.filas,
+                                turno: h.turno,
+                              },
+                              maquinas
+                            );
+                            if (resumen.maquinasCount === 0) {
+                              showToast('error', 'Este turno guardado no tiene máquinas para copiar');
+                              return;
+                            }
+                            setModalCopiarLocalProd({
+                              item: h,
+                              etiqueta: etiquetaHist,
+                              resumen,
+                              soloActivarDelTurno: true,
+                              incluirAvances: true,
+                            });
+                          }}
+                          className="bg-[#2B6CB0] hover:bg-[#3182CE] text-white py-0.5 px-2 rounded text-[11px] font-bold cursor-pointer"
+                          title="Traer máquinas activas y lo registrado de este turno a Producción"
+                        >
+                          A Prod.
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
                             copiarAlPortapapeles(h.resumen);
                             showToast('ok', 'Copiado');
                           }}
@@ -1018,6 +1061,116 @@ export const ProduccionView: React.FC = () => {
                 );
               })
             )}
+          </div>
+        </div>
+      )}
+
+      {modalCopiarLocalProd && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4 backdrop-blur-xs">
+          <div className="bg-[#1A202C] border border-[#63B3ED]/50 rounded-2xl p-5 max-w-md w-full shadow-2xl space-y-3.5">
+            <div className="flex items-center justify-between border-b border-[#2D3748] pb-2.5">
+              <div>
+                <h3 className="text-white font-['Oswald',sans-serif] text-base font-bold tracking-wide uppercase m-0">
+                  Copiar Turno a Producción
+                </h3>
+                <span className="text-xs font-['IBM_Plex_Mono',monospace] text-[#F6AD55] font-bold">
+                  {modalCopiarLocalProd.etiqueta}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalCopiarLocalProd(null)}
+                className="text-[#A0AEC0] hover:text-white p-1 rounded-lg cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="bg-[#12161F] border border-[#2D3748] rounded-xl p-3 space-y-1.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[#A0AEC0]">Máquinas activas:</span>
+                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
+                  {modalCopiarLocalProd.resumen.maquinasCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#A0AEC0]">Registros / avances:</span>
+                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#63B3ED]">
+                  {modalCopiarLocalProd.resumen.registrosCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#A0AEC0]">Total producido:</span>
+                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F2A93B]">
+                  {modalCopiarLocalProd.resumen.totalUnidades.toLocaleString('es-PE')} u
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs text-[#CBD5E0]">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={modalCopiarLocalProd.incluirAvances}
+                  onChange={(e) =>
+                    setModalCopiarLocalProd({ ...modalCopiarLocalProd, incluirAvances: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#F2A93B]"
+                />
+                <span>Incluir avances, cantidades y merma registrados</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={modalCopiarLocalProd.soloActivarDelTurno}
+                  onChange={(e) =>
+                    setModalCopiarLocalProd({ ...modalCopiarLocalProd, soloActivarDelTurno: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#F2A93B]"
+                />
+                <span>Activar solo las máquinas de este turno</span>
+              </label>
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setModalCopiarLocalProd(null)}
+                className="flex-1 bg-[#232A38] text-[#CBD5E0] hover:text-white py-2 px-3 rounded-xl text-xs font-semibold border border-[#4A5568] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const res = prepararCopiaTurnoDesdeHistorial({
+                    fuente: {
+                      fecha: modalCopiarLocalProd.item.fechaTurno,
+                      tipo: modalCopiarLocalProd.item.tipoTurno,
+                      filas: modalCopiarLocalProd.item.filas,
+                      turno: modalCopiarLocalProd.item.turno,
+                    },
+                    maquinasActuales: maquinas,
+                    catalogo,
+                    opciones: {
+                      soloActivarDelTurno: modalCopiarLocalProd.soloActivarDelTurno,
+                      incluirAvances: modalCopiarLocalProd.incluirAvances,
+                    },
+                  });
+                  setMaquinas(res.maquinasSiguientes);
+                  setTurno(res.turnoSiguiente);
+                  setModalCopiarLocalProd(null);
+                  setPanelHistorialOpen(false);
+                  showToast(
+                    'ok',
+                    `Copiado a Producción: ${res.resumen.maquinasActivas} máq. · ${res.resumen.totalUnidades.toLocaleString('es-PE')} u`
+                  );
+                }}
+                className="flex-1 bg-[#F2A93B] text-[#12161F] py-2 px-3 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105"
+              >
+                Confirmar Copia
+              </button>
+            </div>
           </div>
         </div>
       )}

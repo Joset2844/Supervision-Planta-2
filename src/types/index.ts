@@ -87,6 +87,7 @@ export interface HistorialTurnoLocal {
   tipoTurno?: string;
   resumen: string;
   filas: FilaTurnoExcel[];
+  turno?: TurnoMaquina[];
 }
 
 export interface PlantillaItem {

@@ -1447,7 +1447,19 @@ export function generarFilasTurno(maquinas: Maquina[], turno: TurnoMaquina[], ca
         const partes: string[] = [];
         if (g.etq) partes.push(g.etq);
         if (tn.motivoParada) partes.push('Detenida: ' + tn.motivoParada);
-        if (g.obs && g.obs.length) partes.push(g.obs.join(' / '));
+        const obsList: string[] = [];
+        const agregarUnica = (txt: string) => {
+          const limpio = String(txt || '').trim();
+          if (!limpio) return;
+          if (!obsList.some((x) => x.toLowerCase() === limpio.toLowerCase())) {
+            obsList.push(limpio);
+          }
+        };
+        (g.obs || []).forEach((o: string) => agregarUnica(o));
+        String(tn.observaciones || '')
+          .split(/\s*\/\s*/)
+          .forEach((p) => agregarUnica(p));
+        if (obsList.length) partes.push(obsList.join(' / '));
         return partes.join(' | ');
       }
 
@@ -1512,8 +1524,10 @@ export function generarFilasTurno(maquinas: Maquina[], turno: TurnoMaquina[], ca
           }
           grupos[claveGrupo].total += r.cantidad || 0;
           grupos[claveGrupo].merma += r.merma || 0;
-          const o = typeof r.observacion === 'undefined' ? t.observaciones || '' : r.observacion;
-          if (o && grupos[claveGrupo].obs.indexOf(o) === -1) grupos[claveGrupo].obs.push(o);
+          const o = String(typeof r.observacion === 'undefined' ? t.observaciones || '' : r.observacion || '').trim();
+          if (o && !grupos[claveGrupo].obs.some((x: string) => x.toLowerCase() === o.toLowerCase())) {
+            grupos[claveGrupo].obs.push(o);
+          }
         });
 
         ordenGrupos.forEach((claveGrupo) => {

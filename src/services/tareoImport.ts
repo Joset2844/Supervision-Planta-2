@@ -690,13 +690,24 @@ export function aplicarDatosTareoATurno(params: {
     return t;
   };
 
+  const tarjetasObsLimpiadas = new Set<string>();
+  const limpiarObsSiReemplazo = (tarjeta: TurnoMaquina) => {
+    if (opciones.modoProducciones !== 'reemplazar') return;
+    const key = `${tarjeta.maquinaId}#${tarjeta.instancia || 1}`;
+    if (!tarjetasObsLimpiadas.has(key)) {
+      tarjeta.observaciones = '';
+      tarjetasObsLimpiadas.add(key);
+    }
+  };
+
   // Apply machine-level OP / personal / parada from maquinas array if present and cargarOrdenes is enabled
   if (opciones.cargarOrdenes) {
     payload.maquinas.forEach((tm) => {
-      if (!tm.op && !tm.personal && !tm.motivoParada && !tm.observaciones) return;
+      if (!tm.op && !tm.personal && !tm.motivoParada && !tm.observaciones && opciones.modoProducciones !== 'reemplazar') return;
       const maq = encontrarMaquinaExistente(maquinasSiguientes, tm.nombre, tm.codigo);
       if (!maq) return;
       const tarjeta = getOrCreateTarjeta(maq, 1);
+      limpiarObsSiReemplazo(tarjeta);
       if (tm.op) {
         const catMatch = buscarEnCatalogo(catalogo, tm.op);
         tarjeta.op = catMatch ? catMatch.op : tm.op;
@@ -704,6 +715,7 @@ export function aplicarDatosTareoATurno(params: {
       }
       if (tm.personal) tarjeta.personal = tm.personal.toLocaleUpperCase('es-PE');
       if (tm.motivoParada) tarjeta.motivoParada = tm.motivoParada;
+      else if (opciones.modoProducciones === 'reemplazar' && tm.op) tarjeta.motivoParada = '';
       if (tm.observaciones) tarjeta.observaciones = tm.observaciones;
     });
 
@@ -729,6 +741,7 @@ export function aplicarDatosTareoATurno(params: {
       listaOrd.forEach((ord, idx) => {
         const inst = maq.multiOp ? idx + 1 : 1;
         const tarjeta = getOrCreateTarjeta(maq, inst);
+        limpiarObsSiReemplazo(tarjeta);
         const catMatch = buscarEnCatalogo(catalogo, ord.op);
         const opFinal = catMatch ? catMatch.op : ord.op;
         const modeloIdx = resolverModeloIndice(catMatch, maq, ord.modelo, ord.descripcion, ord.sap);
@@ -739,7 +752,14 @@ export function aplicarDatosTareoATurno(params: {
         if (ord.personal) tarjeta.personal = ord.personal.toLocaleUpperCase('es-PE');
         if (ord.objetivo && ord.objetivo > 0) tarjeta.objetivo = ord.objetivo;
         if (ord.motivoParada) tarjeta.motivoParada = ord.motivoParada;
-        if (ord.observaciones) tarjeta.observaciones = ord.observaciones;
+        if (ord.observaciones) {
+          const actualObs = (tarjeta.observaciones || '').trim();
+          const partes = actualObs ? actualObs.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean) : [];
+          if (!partes.some((p) => p.toLowerCase() === ord.observaciones!.trim().toLowerCase())) {
+            partes.push(ord.observaciones.trim());
+          }
+          tarjeta.observaciones = partes.join(' / ');
+        }
         resumen.ordenesAsignadas++;
       });
     });
@@ -768,6 +788,7 @@ export function aplicarDatosTareoATurno(params: {
         const replaceKey = `${maq.id}#${tarjeta.instancia || 1}`;
         if (!maquinasLimpiadasParaReemplazo.has(replaceKey)) {
           tarjeta.registros = [];
+          limpiarObsSiReemplazo(tarjeta);
           maquinasLimpiadasParaReemplazo.add(replaceKey);
         }
       }
@@ -793,6 +814,16 @@ export function aplicarDatosTareoATurno(params: {
         modeloResuelto.descripcion ||
         limpiarTexto(prod.modelo);
       const sapFinal = limpiarTexto(prod.sap) || modeloResuelto.sap || '';
+      const obsProd = limpiarTexto(prod.observacion);
+
+      if (obsProd) {
+        const actualObs = (tarjeta.observaciones || '').trim();
+        const partes = actualObs ? actualObs.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean) : [];
+        if (!partes.some((p) => p.toLowerCase() === obsProd.toLowerCase())) {
+          partes.push(obsProd);
+        }
+        tarjeta.observaciones = partes.join(' / ');
+      }
 
       const nuevoReg: RegistroTurno = {
         id: `tareo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -802,7 +833,7 @@ export function aplicarDatosTareoATurno(params: {
         pliego: prod.pliego !== undefined && prod.pliego !== '' ? prod.pliego : tarjeta.pliego || '',
         cantidad: prod.cantidad,
         merma: prod.merma,
-        observacion: prod.observacion || '',
+        observacion: obsProd,
         fecha: prod.fecha || new Date().toISOString(),
       };
 

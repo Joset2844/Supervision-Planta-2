@@ -53,8 +53,10 @@ export function bloqueMaquinaWsp(m: Maquina, t: TurnoMaquina, catalogo: Catalogo
     }
     grupos[claveGrupo].total += r.cantidad || 0;
     grupos[claveGrupo].merma += r.merma || 0;
-    const o = typeof r.observacion === 'undefined' ? t.observaciones || '' : r.observacion;
-    if (o && grupos[claveGrupo].obs.indexOf(o) === -1) grupos[claveGrupo].obs.push(o);
+    const o = String(typeof r.observacion === 'undefined' ? t.observaciones || '' : r.observacion || '').trim();
+    if (o && !grupos[claveGrupo].obs.some((x: string) => x.toLowerCase() === o.toLowerCase())) {
+      grupos[claveGrupo].obs.push(o);
+    }
   });
 
   let totalMaquina = 0;
@@ -76,7 +78,21 @@ export function bloqueMaquinaWsp(m: Maquina, t: TurnoMaquina, catalogo: Catalogo
     const descActual = matchActual ? resolverModelo(matchActual, t.modeloIdx).descripcion : '';
     detalle.push(`     ${t.op}${descActual ? ' — ' + descActual : ''}  *0 u*`);
   }
-  if (t.observaciones) detalle.push(`     📝 (pendiente) ${t.observaciones}`);
+  const obsCard = String(t.observaciones || '').trim();
+  if (obsCard) {
+    const obsEnGrupos = ordenGrupos.flatMap((cg) =>
+      (grupos[cg].obs || []).flatMap((s: string) =>
+        s.split(/\s*\/\s*/).map((p: string) => p.trim().toLowerCase()).filter(Boolean)
+      )
+    );
+    const pendientes = obsCard
+      .split(/\s*\/\s*/)
+      .map((p) => p.trim())
+      .filter((p) => p && !obsEnGrupos.includes(p.toLowerCase()));
+    if (pendientes.length > 0) {
+      detalle.push(`     📝 (pendiente) ${pendientes.join(' / ')}`);
+    }
+  }
 
   lineas.push(`▪️ *${nombre}*  ·  ${totalMaquina} u${mermaMaquina > 0 ? ` (merma ${mermaMaquina})` : ''}`);
   return { lineas: lineas.concat(detalle), total: totalMaquina, merma: mermaMaquina };

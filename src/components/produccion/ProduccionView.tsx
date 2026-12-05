@@ -361,6 +361,107 @@ export const ProduccionView: React.FC = () => {
     });
   };
 
+  const handleActualizarObservaciones = (maquinaId: string, inst = 1, nuevaObs: string) => {
+    setTurno((prev) => {
+      const idx = prev.findIndex((x) => x.maquinaId === maquinaId && (x.instancia || 1) === inst);
+      if (idx === -1) {
+        return [
+          ...prev,
+          {
+            maquinaId,
+            instancia: inst,
+            op: '',
+            objetivo: null,
+            motivoParada: '',
+            observaciones: nuevaObs,
+            personal: '',
+            modeloIdx: -1,
+            pliego: '',
+            registros: [],
+          },
+        ];
+      }
+      const actual = prev[idx];
+      const prevObs = (actual.observaciones || '').trim();
+      let registrosActualizados = actual.registros || [];
+
+      if (nuevaObs.trim() === '' && registrosActualizados.some((r) => Boolean(r.observacion?.trim()))) {
+        const piezasPrev = prevObs
+          ? prevObs
+              .split(/\s*\/\s*/)
+              .map((s) => s.trim().toLowerCase())
+              .filter(Boolean)
+          : [];
+        registrosActualizados = registrosActualizados.map((r) => {
+          const ro = (r.observacion || '').trim();
+          if (!ro) return r;
+          if (!prevObs || ro.toLowerCase() === prevObs.toLowerCase() || piezasPrev.includes(ro.toLowerCase())) {
+            return { ...r, observacion: '' };
+          }
+          return r;
+        });
+      }
+
+      const copia = [...prev];
+      copia[idx] = {
+        ...actual,
+        observaciones: nuevaObs,
+        registros: registrosActualizados,
+      };
+      return copia;
+    });
+  };
+
+  const handleLimpiarTodasObservaciones = (maquinaId: string, inst = 1) => {
+    setTurno((prev) => {
+      const idx = prev.findIndex((x) => x.maquinaId === maquinaId && (x.instancia || 1) === inst);
+      if (idx === -1) return prev;
+      const actual = prev[idx];
+      const copia = [...prev];
+      copia[idx] = {
+        ...actual,
+        observaciones: '',
+        registros: (actual.registros || []).map((r) => (r.observacion ? { ...r, observacion: '' } : r)),
+      };
+      return copia;
+    });
+  };
+
+  const handleLimpiarObservacionRegistro = (maquinaId: string, inst = 1, regId: string) => {
+    setTurno((prev) => {
+      const idx = prev.findIndex((x) => x.maquinaId === maquinaId && (x.instancia || 1) === inst);
+      if (idx === -1) return prev;
+      const actual = prev[idx];
+      const regTarget = (actual.registros || []).find((r) => r.id === regId);
+      const obsBorrada = (regTarget?.observacion || '').trim();
+      const registrosActualizados = (actual.registros || []).map((r) =>
+        r.id === regId ? { ...r, observacion: '' } : r
+      );
+
+      let obsCardSiguiente = actual.observaciones || '';
+      if (obsBorrada && obsCardSiguiente.trim()) {
+        const sigueEnOtroReg = registrosActualizados.some(
+          (r) => (r.observacion || '').trim().toLowerCase() === obsBorrada.toLowerCase()
+        );
+        if (!sigueEnOtroReg) {
+          const piezas = obsCardSiguiente
+            .split(/\s*\/\s*/)
+            .map((s) => s.trim())
+            .filter((s) => s && s.toLowerCase() !== obsBorrada.toLowerCase());
+          obsCardSiguiente = piezas.join(' / ');
+        }
+      }
+
+      const copia = [...prev];
+      copia[idx] = {
+        ...actual,
+        observaciones: obsCardSiguiente,
+        registros: registrosActualizados,
+      };
+      return copia;
+    });
+  };
+
   const handleAgregarInstancia = (m: Maquina) => {
     const instancias = turnosDeMaquina(m, turno);
     const sig = instancias.reduce((mx, x) => Math.max(mx, x.instancia || 1), 0) + 1;
@@ -1642,14 +1743,50 @@ export const ProduccionView: React.FC = () => {
                                 ))}
                                 <option value="__otros">🔴 Parada: Otros…</option>
                               </select>
-                              <input
-                                type="text"
-                                value={t.observaciones || ''}
-                                onChange={(e) => updateTurnoMaquina(m.id, inst, { observaciones: e.target.value })}
-                                placeholder="Observaciones (opcional)"
-                                className="w-full py-1 px-2 rounded-lg border border-[#4A5568] text-xs outline-none bg-[#232A38] text-white focus:border-[#F2A93B]"
-                              />
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  value={t.observaciones || ''}
+                                  onChange={(e) => handleActualizarObservaciones(m.id, inst, e.target.value)}
+                                  placeholder="Observaciones (opcional)"
+                                  className="w-full py-1 px-2 pr-7 rounded-lg border border-[#4A5568] text-xs outline-none bg-[#232A38] text-white focus:border-[#F2A93B]"
+                                />
+                                {(Boolean((t.observaciones || '').trim()) ||
+                                  (t.registros || []).some((r) => Boolean((r.observacion || '').trim()))) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLimpiarTodasObservaciones(m.id, inst)}
+                                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#A0AEC0] hover:text-[#FC8181] p-0.5 rounded cursor-pointer"
+                                    title="Borrar todas las observaciones"
+                                  >
+                                    <X size={12} />
+                                  </button>
+                                )}
+                              </div>
                             </div>
+
+                            {!(t.observaciones || '').trim() &&
+                              (t.registros || []).some((r) => Boolean((r.observacion || '').trim())) && (
+                                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-[#3A2E1B]/60 border border-[#F2A93B]/40 text-[11px] text-[#F6AD55]">
+                                  <span className="truncate">
+                                    📝 En avances:{' '}
+                                    {Array.from(
+                                      new Set(
+                                        (t.registros || [])
+                                          .map((r) => (r.observacion || '').trim())
+                                          .filter(Boolean)
+                                      )
+                                    ).join(' / ')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLimpiarTodasObservaciones(m.id, inst)}
+                                    className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E53E3E]/20 text-[#FC8181] hover:bg-[#E53E3E]/30 cursor-pointer"
+                                  >
+                                    Borrar obs.
+                                  </button>
+                                </div>
+                              )}
 
                             {t.motivoParada && !MOTIVOS_PARADA.includes(t.motivoParada) && (
                               <input
@@ -1674,30 +1811,46 @@ export const ProduccionView: React.FC = () => {
                               <div className="space-y-1 max-h-32 overflow-y-auto">
                                 {t.registros.map((r, regIdx) => {
                                   const descLimpia = (r.descripcion || '').replace(/^[^A-Za-zÁÉÍÓÚÑÜáéíóúñü]+/, '').trim();
+                                  const obsReg = (r.observacion || '').trim();
                                   return (
                                     <div
                                       key={r.id}
-                                      className="py-1 px-2 rounded bg-[#232A38] border border-[#2D3748] flex items-center justify-between gap-1.5 text-[11px]"
+                                      className="py-1 px-2 rounded bg-[#232A38] border border-[#2D3748] space-y-0.5 text-[11px]"
                                     >
-                                      <div className="min-w-0 flex-1 truncate text-[#CBD5E0]">
-                                        <span className="text-[#A0AEC0] font-mono text-[10px] mr-1">#{regIdx + 1}</span>
-                                        <strong className="text-white font-mono">{r.op || 'Sin OP'}</strong>
-                                        {descLimpia && ` — ${descLimpia}`}
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <div className="min-w-0 flex-1 truncate text-[#CBD5E0]">
+                                          <span className="text-[#A0AEC0] font-mono text-[10px] mr-1">#{regIdx + 1}</span>
+                                          <strong className="text-white font-mono">{r.op || 'Sin OP'}</strong>
+                                          {descLimpia && ` — ${descLimpia}`}
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <span className="font-mono font-bold text-[#F2A93B]">
+                                            +{r.cantidad.toLocaleString('es-PE')}
+                                          </span>
+                                          {r.merma > 0 && <span className="text-[#E53E3E] text-[10px]">(-{r.merma})</span>}
+                                          <button
+                                            type="button"
+                                            onClick={() => handleEliminarRegistro(m.id, inst, r.id)}
+                                            className="p-0.5 text-[#E53E3E] hover:bg-[#E53E3E]/20 rounded cursor-pointer"
+                                            title="Eliminar registro"
+                                          >
+                                            <Trash2 size={12} />
+                                          </button>
+                                        </div>
                                       </div>
-                                      <div className="flex items-center gap-1.5 shrink-0">
-                                        <span className="font-mono font-bold text-[#F2A93B]">
-                                          +{r.cantidad.toLocaleString('es-PE')}
-                                        </span>
-                                        {r.merma > 0 && <span className="text-[#E53E3E] text-[10px]">(-{r.merma})</span>}
-                                        <button
-                                          type="button"
-                                          onClick={() => handleEliminarRegistro(m.id, inst, r.id)}
-                                          className="p-0.5 text-[#E53E3E] hover:bg-[#E53E3E]/20 rounded cursor-pointer"
-                                          title="Eliminar registro"
-                                        >
-                                          <Trash2 size={12} />
-                                        </button>
-                                      </div>
+                                      {obsReg && (
+                                        <div className="flex items-center justify-between gap-1.5 pl-4 text-[10px] text-[#F6AD55]">
+                                          <span className="truncate">📝 {obsReg}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleLimpiarObservacionRegistro(m.id, inst, r.id)}
+                                            className="shrink-0 text-[#A0AEC0] hover:text-[#FC8181] cursor-pointer px-1"
+                                            title="Quitar observación de este avance"
+                                          >
+                                            ✕
+                                          </button>
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 })}
@@ -2009,14 +2162,49 @@ export const ProduccionView: React.FC = () => {
                           )}
 
                           {/* Observaciones */}
-                          <div>
-                            <input
-                              type="text"
-                              value={t.observaciones || ''}
-                              onChange={(e) => updateTurnoMaquina(m.id, inst, { observaciones: e.target.value })}
-                              placeholder="Observaciones de la máquina (opcional)"
-                              className="w-full py-1.5 px-2.5 rounded-lg border border-[#4A5568] text-sm outline-none bg-[#232A38] text-white focus:border-[#F2A93B]"
-                            />
+                          <div className="space-y-1">
+                            <div className="relative">
+                              <input
+                                type="text"
+                                value={t.observaciones || ''}
+                                onChange={(e) => handleActualizarObservaciones(m.id, inst, e.target.value)}
+                                placeholder="Observaciones de la máquina (opcional)"
+                                className="w-full py-1.5 px-2.5 pr-8 rounded-lg border border-[#4A5568] text-sm outline-none bg-[#232A38] text-white focus:border-[#F2A93B]"
+                              />
+                              {(Boolean((t.observaciones || '').trim()) ||
+                                (t.registros || []).some((r) => Boolean((r.observacion || '').trim()))) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleLimpiarTodasObservaciones(m.id, inst)}
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[#A0AEC0] hover:text-[#FC8181] p-1 rounded cursor-pointer"
+                                  title="Borrar todas las observaciones"
+                                >
+                                  <X size={13} />
+                                </button>
+                              )}
+                            </div>
+                            {!(t.observaciones || '').trim() &&
+                              (t.registros || []).some((r) => Boolean((r.observacion || '').trim())) && (
+                                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-[#3A2E1B]/60 border border-[#F2A93B]/40 text-[11px] text-[#F6AD55]">
+                                  <span className="truncate">
+                                    📝 En avances:{' '}
+                                    {Array.from(
+                                      new Set(
+                                        (t.registros || [])
+                                          .map((r) => (r.observacion || '').trim())
+                                          .filter(Boolean)
+                                      )
+                                    ).join(' / ')}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLimpiarTodasObservaciones(m.id, inst)}
+                                    className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E53E3E]/20 text-[#FC8181] hover:bg-[#E53E3E]/30 cursor-pointer"
+                                  >
+                                    Borrar obs.
+                                  </button>
+                                </div>
+                              )}
                           </div>
 
                           {/* OP Assignment */}
@@ -2582,37 +2770,53 @@ export const ProduccionView: React.FC = () => {
                               <div className="space-y-1 max-h-40 overflow-y-auto">
                                 {t.registros.map((r, regIdx) => {
                                   const descLimpia = (r.descripcion || '').replace(/^[^A-Za-zÁÉÍÓÚÑÜáéíóúñü]+/, '').trim();
+                                  const obsReg = (r.observacion || '').trim();
 
                                   return (
                                     <div
                                       key={r.id}
-                                      className="py-1 px-2 rounded-lg bg-[#232A38] border border-[#2D3748] flex items-center justify-between gap-1.5 text-xs"
+                                      className="py-1 px-2 rounded-lg bg-[#232A38] border border-[#2D3748] space-y-0.5 text-xs"
                                     >
-                                      <div className="min-w-0 flex-1 truncate text-[#CBD5E0]">
-                                        <span className="text-[#A0AEC0] font-['IBM_Plex_Mono',monospace] text-[10px] font-bold mr-1.5">
-                                          #{regIdx + 1}
-                                        </span>
-                                        <strong className="text-white font-['IBM_Plex_Mono',monospace]">{r.op || 'Sin OP'}</strong>
-                                        {descLimpia && ` — ${descLimpia}`}
-                                      </div>
-                                      <div className="flex items-center gap-1.5 shrink-0">
-                                        <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F2A93B] tabular-nums text-xs">
-                                          +{r.cantidad.toLocaleString('es-PE')}
-                                        </span>
-                                        {r.merma > 0 && (
-                                          <span className="text-[#E53E3E] text-[10px]">
-                                            (-{r.merma})
+                                      <div className="flex items-center justify-between gap-1.5">
+                                        <div className="min-w-0 flex-1 truncate text-[#CBD5E0]">
+                                          <span className="text-[#A0AEC0] font-['IBM_Plex_Mono',monospace] text-[10px] font-bold mr-1.5">
+                                            #{regIdx + 1}
                                           </span>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() => handleEliminarRegistro(m.id, inst, r.id)}
-                                          className="p-1 text-[#E53E3E] hover:bg-[#E53E3E]/20 rounded cursor-pointer"
-                                          title="Eliminar registro"
-                                        >
-                                          <Trash2 size={13} />
-                                        </button>
+                                          <strong className="text-white font-['IBM_Plex_Mono',monospace]">{r.op || 'Sin OP'}</strong>
+                                          {descLimpia && ` — ${descLimpia}`}
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F2A93B] tabular-nums text-xs">
+                                            +{r.cantidad.toLocaleString('es-PE')}
+                                          </span>
+                                          {r.merma > 0 && (
+                                            <span className="text-[#E53E3E] text-[10px]">
+                                              (-{r.merma})
+                                            </span>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => handleEliminarRegistro(m.id, inst, r.id)}
+                                            className="p-1 text-[#E53E3E] hover:bg-[#E53E3E]/20 rounded cursor-pointer"
+                                            title="Eliminar registro"
+                                          >
+                                            <Trash2 size={13} />
+                                          </button>
+                                        </div>
                                       </div>
+                                      {obsReg && (
+                                        <div className="flex items-center justify-between gap-1.5 pl-4 text-[10.5px] text-[#F6AD55]">
+                                          <span className="truncate">📝 {obsReg}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleLimpiarObservacionRegistro(m.id, inst, r.id)}
+                                            className="shrink-0 text-[#A0AEC0] hover:text-[#FC8181] cursor-pointer px-1"
+                                            title="Quitar observación de este avance"
+                                          >
+                                            ✕
+                                          </button>
+                                        </div>
+                                      )}
                                     </div>
                                   );
                                 })}

@@ -73,7 +73,7 @@ export interface AplicarTareoOpciones {
   soloActivarImportadas: boolean;
   cargarOrdenes: boolean;
   cargarProducciones: boolean;
-  modoProducciones: 'reemplazar' | 'agregar';
+  modoProducciones: 'verificar' | 'reemplazar' | 'agregar';
 }
 
 export interface AplicarTareoResultado {
@@ -83,6 +83,108 @@ export interface AplicarTareoResultado {
   registrosCargados: number;
   totalCantidad: number;
   totalMerma: number;
+}
+
+export interface ModeloCatalogoOpcion {
+  modeloIdx: number;
+  nombre: string;
+  descripcion: string;
+  sap: string;
+  cantidadTotal: number;
+}
+
+export interface DetalleModeloEnTurno {
+  descripcion: string;
+  cantidad: number;
+  merma: number;
+}
+
+export interface ItemProdTareoRevisado {
+  key: string;
+  maquinaNombre: string;
+  codigoMaquina: string;
+  maquinaId?: string;
+  tipoProducto: 'pp' | 'pt' | '';
+  op: string;
+  opCatalogo: string;
+  modeloTexto: string;
+  modeloIdxTareo: number;
+  modeloIdxActual: number;
+  pliego: string | number;
+  personal: string;
+  observacion: string;
+  fecha: string;
+  tareoCantidad: number;
+  tareoMerma: number;
+  actualCantidad: number;
+  actualMerma: number;
+  detalleActual: DetalleModeloEnTurno[];
+  estado: 'nuevo' | 'incremento' | 'sin_cambios' | 'mayor_en_prod';
+  deltaCantidad: number;
+  deltaMerma: number;
+  esMultiModelo: boolean;
+  requiereCuadrarModelos: boolean;
+  modelosOpciones: ModeloCatalogoOpcion[];
+}
+
+export interface ItemOrdenTareoRevisado {
+  key: string;
+  maquinaNombre: string;
+  codigoMaquina: string;
+  maquinaId?: string;
+  tipoProducto: 'pp' | 'pt' | '';
+  op: string;
+  opCatalogo: string;
+  modeloTexto: string;
+  modeloIdxTareo: number;
+  modeloIdxActual: number;
+  pliego: string | number;
+  personal: string;
+  objetivo: number | null;
+  motivoParada: string;
+  observaciones: string;
+  yaAsignadaEnTurno: boolean;
+  esMultiModelo: boolean;
+  requiereElegirModelo: boolean;
+  modelosOpciones: ModeloCatalogoOpcion[];
+}
+
+export interface AnalisisTareoResultado {
+  producciones: ItemProdTareoRevisado[];
+  ordenes: ItemOrdenTareoRevisado[];
+  resumen: {
+    nuevos: number;
+    incrementos: number;
+    sinCambios: number;
+    mayoresEnProd: number;
+    pendientesModelo: number;
+  };
+}
+
+export interface DistribucionModeloDecision {
+  modeloIdx: number;
+  cantidad: number;
+  merma: number;
+}
+
+export interface TareoDecisionUsuario {
+  soloOrdenesPorClave?: Record<
+    string,
+    {
+      incluir: boolean;
+      modeloIdx: number;
+    }
+  >;
+  produccionesPorClave?: Record<
+    string,
+    {
+      incluir: boolean;
+      accion: 'agregar' | 'reemplazar';
+      cantidadObjetivo: number;
+      mermaObjetivo: number;
+      distribucionModelos?: DistribucionModeloDecision[];
+    }
+  >;
 }
 
 export const TAREO_CONFIG_DEFAULT: TareoFuenteConfig = {
@@ -361,12 +463,10 @@ export function normalizarPayloadTareo(raw: any): TareoPayloadNormalizado {
         const p = parseProduccionRow(row);
         if (p) {
           produccionesList.push(p);
-          registrarMaquina(parseMaquinaRow(row));
-          if (p.op) {
-            const o = parseOrdenRow(row);
-            if (o) ordenesList.push(o);
-          }
         }
+        registrarMaquina(parseMaquinaRow(row));
+        const o = parseOrdenRow(row);
+        if (o) ordenesList.push(o);
       });
     }
 
@@ -529,15 +629,13 @@ function encontrarMaquinaExistente(
   return undefined;
 }
 
-function resolverModeloIndice(
+function resolverModeloIndiceSinFiltroTipo(
   match: CatalogoItem | null,
-  maquina: Maquina,
   modeloTexto?: string,
   descripcionTexto?: string,
   sapTexto?: string
 ): number {
   if (!match || !match.modelos || match.modelos.length <= 1) return -1;
-  if (maquina.tipoProducto === 'pp') return -1;
 
   const sapNorm = limpiarTexto(sapTexto).toLowerCase();
   if (sapNorm) {
@@ -564,18 +662,396 @@ function resolverModeloIndice(
   return -1;
 }
 
+function resolverModeloIndice(
+  match: CatalogoItem | null,
+  maquina: Maquina,
+  modeloTexto?: string,
+  descripcionTexto?: string,
+  sapTexto?: string
+): number {
+  if (maquina.tipoProducto === 'pp') return -1;
+  return resolverModeloIndiceSinFiltroTipo(match, modeloTexto, descripcionTexto, sapTexto);
+}
+
+function normalizarOpComparacion(opRaw: string, catalogo: CatalogoItem[]): string {
+  const s = limpiarTexto(opRaw);
+  if (!s) return '';
+  const match = buscarEnCatalogo(catalogo, s);
+  if (match) return match.op.trim().toLowerCase();
+  return s.replace(/^0+/, '').toLowerCase() || s.toLowerCase();
+}
+
+function extraerOpcionesModelos(match: CatalogoItem | null): ModeloCatalogoOpcion[] {
+  if (!match || !match.modelos || match.modelos.length <= 1) return [];
+  return match.modelos.map((mo, idx) => ({
+    modeloIdx: idx,
+    nombre: limpiarTexto(mo.modelo) || limpiarTexto(mo.descripcion) || `Modelo ${idx + 1}`,
+    descripcion: limpiarTexto(mo.descripcion) || limpiarTexto(mo.modelo) || `Modelo ${idx + 1}`,
+    sap: limpiarTexto(mo.sap),
+    cantidadTotal: parsearCantidad(mo.cantidadTotal),
+  }));
+}
+
+export function distribuirMermaProporcional(
+  distribucionCant: { modeloIdx: number; cantidad: number }[],
+  mermaTotal: number
+): Record<number, number> {
+  const resultado: Record<number, number> = {};
+  const mTotal = Math.max(0, Math.round(mermaTotal || 0));
+  if (mTotal <= 0) {
+    distribucionCant.forEach((d) => {
+      resultado[d.modeloIdx] = 0;
+    });
+    return resultado;
+  }
+
+  const conCant = distribucionCant.filter((d) => d.cantidad > 0);
+  const sumaCant = conCant.reduce((a, d) => a + d.cantidad, 0);
+  if (sumaCant <= 0) {
+    distribucionCant.forEach((d, idx) => {
+      resultado[d.modeloIdx] = idx === 0 ? mTotal : 0;
+    });
+    return resultado;
+  }
+
+  let asignado = 0;
+  const restos = conCant.map((d) => {
+    const exacto = (d.cantidad / sumaCant) * mTotal;
+    const piso = Math.floor(exacto);
+    asignado += piso;
+    resultado[d.modeloIdx] = piso;
+    return { modeloIdx: d.modeloIdx, frac: exacto - piso };
+  });
+
+  let faltante = mTotal - asignado;
+  restos.sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < restos.length && faltante > 0; i++) {
+    resultado[restos[i].modeloIdx] = (resultado[restos[i].modeloIdx] || 0) + 1;
+    faltante--;
+  }
+
+  distribucionCant.forEach((d) => {
+    if (resultado[d.modeloIdx] === undefined) resultado[d.modeloIdx] = 0;
+  });
+  return resultado;
+}
+
+export function analizarTareoContraTurno(params: {
+  payload: TareoPayloadNormalizado;
+  maquinasActuales: Maquina[];
+  turnoActual: TurnoMaquina[];
+  catalogo: CatalogoItem[];
+}): AnalisisTareoResultado {
+  const { payload, maquinasActuales, turnoActual, catalogo } = params;
+
+  const prodPorGrupo = new Map<
+    string,
+    {
+      key: string;
+      maquinaNombre: string;
+      codigoMaquina: string;
+      maqExistente?: Maquina;
+      tareoMeta?: TareoMaquinaImport;
+      op: string;
+      opCatalogo: string;
+      catMatch: CatalogoItem | null;
+      modeloTexto: string;
+      modeloIdxTareo: number;
+      pliego: string | number;
+      personal: string;
+      observacion: string;
+      fecha: string;
+      tareoCantidad: number;
+      tareoMerma: number;
+    }
+  >();
+
+  const findTareoMaq = (nombre?: string, codigo?: string) => {
+    const ck = normalizarClave(codigo);
+    const nk = normalizarClave(nombre);
+    return payload.maquinas.find(
+      (tm) => (ck && normalizarClave(tm.codigo) === ck) || (nk && normalizarClave(tm.nombre) === nk)
+    );
+  };
+
+  payload.producciones.forEach((prod) => {
+    const maq = encontrarMaquinaExistente(maquinasActuales, prod.maquina, prod.codigoMaquina);
+    const tMeta = findTareoMaq(prod.maquina, prod.codigoMaquina);
+    const catMatch = prod.op ? buscarEnCatalogo(catalogo, prod.op) : null;
+    const opCatalogo = catMatch ? catMatch.op : prod.op || '';
+    const opNorm = normalizarOpComparacion(opCatalogo, catalogo);
+    const tipoMaq = maq?.tipoProducto || tMeta?.tipoProducto || '';
+
+    const modeloIdxTareo =
+      tipoMaq === 'pp'
+        ? -1
+        : resolverModeloIndiceSinFiltroTipo(catMatch, prod.modelo, prod.descripcion, prod.sap);
+
+    const maqKey = normalizarClave(maq?.codigo || prod.codigoMaquina || maq?.nombre || prod.maquina);
+    const modKey = modeloIdxTareo >= 0 ? `m${modeloIdxTareo}` : 'sin_mod';
+    const key = `${maqKey}||${opNorm}||${modKey}`;
+
+    const prev = prodPorGrupo.get(key);
+    if (!prev) {
+      prodPorGrupo.set(key, {
+        key,
+        maquinaNombre: maq?.nombre || prod.maquina || prod.codigoMaquina,
+        codigoMaquina: maq?.codigo || prod.codigoMaquina || '',
+        maqExistente: maq,
+        tareoMeta: tMeta,
+        op: prod.op || opCatalogo,
+        opCatalogo,
+        catMatch,
+        modeloTexto: prod.modelo || (modeloIdxTareo >= 0 && catMatch ? catMatch.modelos[modeloIdxTareo]?.modelo || catMatch.modelos[modeloIdxTareo]?.descripcion || '' : ''),
+        modeloIdxTareo,
+        pliego: prod.pliego || '',
+        personal: prod.personal || tMeta?.personal || '',
+        observacion: prod.observacion || '',
+        fecha: prod.fecha || '',
+        tareoCantidad: prod.cantidad || 0,
+        tareoMerma: prod.merma || 0,
+      });
+    } else {
+      prev.tareoCantidad += prod.cantidad || 0;
+      prev.tareoMerma += prod.merma || 0;
+      if (prod.observacion && !prev.observacion.includes(prod.observacion)) {
+        prev.observacion = prev.observacion ? `${prev.observacion} / ${prod.observacion}` : prod.observacion;
+      }
+      if (!prev.personal && prod.personal) prev.personal = prod.personal;
+      if (!prev.pliego && prod.pliego) prev.pliego = prod.pliego;
+    }
+  });
+
+  const produccionesRevisadas: ItemProdTareoRevisado[] = [];
+  let nuevos = 0;
+  let incrementos = 0;
+  let sinCambios = 0;
+  let mayoresEnProd = 0;
+  let pendientesModelo = 0;
+
+  prodPorGrupo.forEach((g) => {
+    const tipoProducto = (g.maqExistente?.tipoProducto || g.tareoMeta?.tipoProducto || '') as 'pp' | 'pt' | '';
+    const opNorm = normalizarOpComparacion(g.opCatalogo, catalogo);
+
+    // Measure what is ALREADY in turnoActual for this machine + OP
+    let actualCantidad = 0;
+    let actualMerma = 0;
+    let modeloIdxActual = -1;
+    const detalleMap = new Map<string, DetalleModeloEnTurno>();
+
+    if (g.maqExistente) {
+      const tarjetas = turnoActual.filter((t) => t.maquinaId === g.maqExistente!.id);
+      tarjetas.forEach((t) => {
+        if (normalizarOpComparacion(t.op, catalogo) === opNorm && t.modeloIdx >= 0 && modeloIdxActual < 0) {
+          modeloIdxActual = t.modeloIdx;
+        }
+        (t.registros || []).forEach((r) => {
+          const rOpNorm = normalizarOpComparacion(r.op || t.op, catalogo);
+          if (opNorm && rOpNorm !== opNorm) return;
+          if (!opNorm && rOpNorm) return;
+
+          // If Tareo specifies an explicit model and existing record has a different model, still check OP total vs model?
+          // Wait: if Tareo did NOT specify model, compare against ALL records of that OP on that machine!
+          if (g.modeloIdxTareo >= 0 && g.catMatch) {
+            const rModIdx = resolverModeloIndiceSinFiltroTipo(g.catMatch, '', r.descripcion, r.sap);
+            if (rModIdx >= 0 && rModIdx !== g.modeloIdxTareo) return;
+          }
+
+          actualCantidad += r.cantidad || 0;
+          actualMerma += r.merma || 0;
+          const descKey = limpiarTexto(r.descripcion) || 'Sin detalle';
+          const det = detalleMap.get(descKey) || { descripcion: descKey, cantidad: 0, merma: 0 };
+          det.cantidad += r.cantidad || 0;
+          det.merma += r.merma || 0;
+          detalleMap.set(descKey, det);
+        });
+      });
+    }
+
+    let estado: ItemProdTareoRevisado['estado'] = 'nuevo';
+    let deltaCantidad = g.tareoCantidad;
+    let deltaMerma = g.tareoMerma;
+
+    if (actualCantidad === 0 && actualMerma === 0) {
+      estado = 'nuevo';
+      nuevos++;
+    } else if (actualCantidad === g.tareoCantidad && actualMerma === g.tareoMerma) {
+      estado = 'sin_cambios';
+      deltaCantidad = 0;
+      deltaMerma = 0;
+      sinCambios++;
+    } else if (g.tareoCantidad >= actualCantidad && g.tareoMerma >= actualMerma) {
+      estado = 'incremento';
+      deltaCantidad = Math.max(0, g.tareoCantidad - actualCantidad);
+      deltaMerma = Math.max(0, g.tareoMerma - actualMerma);
+      incrementos++;
+    } else {
+      estado = 'mayor_en_prod';
+      deltaCantidad = Math.max(0, g.tareoCantidad - actualCantidad);
+      deltaMerma = Math.max(0, g.tareoMerma - actualMerma);
+      mayoresEnProd++;
+    }
+
+    const modelosOpciones = extraerOpcionesModelos(g.catMatch);
+    const esMultiModelo = modelosOpciones.length > 1;
+    const requiereCuadrarModelos = esMultiModelo && g.modeloIdxTareo < 0 && tipoProducto !== 'pp';
+
+    if (requiereCuadrarModelos && (estado === 'nuevo' || estado === 'incremento')) {
+      pendientesModelo++;
+    }
+
+    produccionesRevisadas.push({
+      key: g.key,
+      maquinaNombre: g.maquinaNombre,
+      codigoMaquina: g.codigoMaquina,
+      maquinaId: g.maqExistente?.id,
+      tipoProducto,
+      op: g.op,
+      opCatalogo: g.opCatalogo,
+      modeloTexto: g.modeloTexto,
+      modeloIdxTareo: g.modeloIdxTareo,
+      modeloIdxActual,
+      pliego: g.pliego,
+      personal: g.personal,
+      observacion: g.observacion,
+      fecha: g.fecha,
+      tareoCantidad: g.tareoCantidad,
+      tareoMerma: g.tareoMerma,
+      actualCantidad,
+      actualMerma,
+      detalleActual: Array.from(detalleMap.values()),
+      estado,
+      deltaCantidad,
+      deltaMerma,
+      esMultiModelo,
+      requiereCuadrarModelos,
+      modelosOpciones,
+    });
+  });
+
+  // Collect orders (especially ones without production or from payload.ordenes / payload.maquinas)
+  const ordenesMap = new Map<string, ItemOrdenTareoRevisado>();
+  const agregarOrdenAnalisis = (ord: {
+    maquina: string;
+    codigoMaquina?: string;
+    op: string;
+    modelo?: string;
+    descripcion?: string;
+    sap?: string;
+    pliego?: string | number;
+    personal?: string;
+    objetivo?: number | null;
+    motivoParada?: string;
+    observaciones?: string;
+  }) => {
+    if (!ord.op) return;
+    const maq = encontrarMaquinaExistente(maquinasActuales, ord.maquina, ord.codigoMaquina);
+    const tMeta = findTareoMaq(ord.maquina, ord.codigoMaquina);
+    const catMatch = buscarEnCatalogo(catalogo, ord.op);
+    const opCatalogo = catMatch ? catMatch.op : ord.op;
+    const opNorm = normalizarOpComparacion(opCatalogo, catalogo);
+    const maqKey = normalizarClave(maq?.codigo || ord.codigoMaquina || maq?.nombre || ord.maquina);
+    const key = `${maqKey}||${opNorm}`;
+    if (ordenesMap.has(key)) return;
+
+    const tipoProducto = (maq?.tipoProducto || tMeta?.tipoProducto || '') as 'pp' | 'pt' | '';
+    const modeloIdxTareo =
+      tipoProducto === 'pp'
+        ? -1
+        : resolverModeloIndiceSinFiltroTipo(catMatch, ord.modelo, ord.descripcion, ord.sap);
+
+    let yaAsignadaEnTurno = false;
+    let modeloIdxActual = -1;
+    if (maq) {
+      const tarjetaMatch = turnoActual.find(
+        (t) => t.maquinaId === maq.id && normalizarOpComparacion(t.op, catalogo) === opNorm
+      );
+      if (tarjetaMatch) {
+        yaAsignadaEnTurno = true;
+        modeloIdxActual = typeof tarjetaMatch.modeloIdx === 'number' ? tarjetaMatch.modeloIdx : -1;
+      }
+    }
+
+    const modelosOpciones = extraerOpcionesModelos(catMatch);
+    const esMultiModelo = modelosOpciones.length > 1;
+    const tieneProduccionAsociada = produccionesRevisadas.some(
+      (p) => normalizarClave(p.codigoMaquina || p.maquinaNombre) === maqKey &&
+        normalizarOpComparacion(p.opCatalogo, catalogo) === opNorm &&
+        p.tareoCantidad > 0
+    );
+    const requiereElegirModelo =
+      !tieneProduccionAsociada &&
+      esMultiModelo &&
+      modeloIdxTareo < 0 &&
+      tipoProducto !== 'pp';
+
+    if (requiereElegirModelo && modeloIdxActual < 0) {
+      pendientesModelo++;
+    }
+
+    ordenesMap.set(key, {
+      key,
+      maquinaNombre: maq?.nombre || ord.maquina || ord.codigoMaquina || '',
+      codigoMaquina: maq?.codigo || ord.codigoMaquina || '',
+      maquinaId: maq?.id,
+      tipoProducto,
+      op: ord.op,
+      opCatalogo,
+      modeloTexto: ord.modelo || '',
+      modeloIdxTareo,
+      modeloIdxActual,
+      pliego: ord.pliego || '',
+      personal: ord.personal || tMeta?.personal || '',
+      objetivo: ord.objetivo ?? null,
+      motivoParada: ord.motivoParada || tMeta?.motivoParada || '',
+      observaciones: ord.observaciones || tMeta?.observaciones || '',
+      yaAsignadaEnTurno,
+      esMultiModelo,
+      requiereElegirModelo,
+      modelosOpciones,
+    });
+  };
+
+  payload.ordenes.forEach((o) => agregarOrdenAnalisis(o));
+  payload.maquinas.forEach((tm) => {
+    if (tm.op) {
+      agregarOrdenAnalisis({
+        maquina: tm.nombre,
+        codigoMaquina: tm.codigo,
+        op: tm.op,
+        personal: tm.personal,
+        motivoParada: tm.motivoParada,
+        observaciones: tm.observaciones,
+      });
+    }
+  });
+
+  return {
+    producciones: produccionesRevisadas,
+    ordenes: Array.from(ordenesMap.values()),
+    resumen: {
+      nuevos,
+      incrementos,
+      sinCambios,
+      mayoresEnProd,
+      pendientesModelo,
+    },
+  };
+}
+
 export function aplicarDatosTareoATurno(params: {
   payload: TareoPayloadNormalizado;
   opciones: AplicarTareoOpciones;
   maquinasActuales: Maquina[];
   turnoActual: TurnoMaquina[];
   catalogo: CatalogoItem[];
+  decisiones?: TareoDecisionUsuario;
 }): {
   maquinasSiguientes: Maquina[];
   turnoSiguiente: TurnoMaquina[];
   resumen: AplicarTareoResultado;
 } {
-  const { payload, opciones, maquinasActuales, turnoActual, catalogo } = params;
+  const { payload, opciones, maquinasActuales, turnoActual, catalogo, decisiones } = params;
 
   const maquinasSiguientes: Maquina[] = maquinasActuales.map((m) => ({ ...m }));
   const resumen: AplicarTareoResultado = {
@@ -645,7 +1121,6 @@ export function aplicarDatosTareoATurno(params: {
     });
   }
 
-  // Ensure machines referenced in orders/productions are also resolved/activated if cargarMaquinas is on
   if (opciones.cargarOrdenes) {
     payload.ordenes.forEach((ord) => {
       asegurarMaquina(ord.maquina, ord.codigoMaquina, undefined, true);
@@ -708,9 +1183,23 @@ export function aplicarDatosTareoATurno(params: {
       if (!maq) return;
       const tarjeta = getOrCreateTarjeta(maq, 1);
       limpiarObsSiReemplazo(tarjeta);
+
+      const maqAntes = encontrarMaquinaExistente(maquinasActuales, tm.nombre, tm.codigo);
+      const opNormTm = normalizarOpComparacion(tm.op || '', catalogo);
+      const ordenKey = `${normalizarClave(maqAntes?.codigo || tm.codigo || maqAntes?.nombre || tm.nombre)}||${opNormTm}`;
+      const decOrden = decisiones?.soloOrdenesPorClave?.[ordenKey];
+      if (decOrden && !decOrden.incluir) return;
+
       if (tm.op) {
         const catMatch = buscarEnCatalogo(catalogo, tm.op);
-        tarjeta.op = catMatch ? catMatch.op : tm.op;
+        const opFinal = catMatch ? catMatch.op : tm.op;
+        const mismaOpQueYaEstaba = normalizarOpComparacion(tarjeta.op, catalogo) === normalizarOpComparacion(opFinal, catalogo);
+        tarjeta.op = opFinal;
+        if (decOrden && decOrden.modeloIdx >= 0) {
+          tarjeta.modeloIdx = decOrden.modeloIdx;
+        } else if (!mismaOpQueYaEstaba) {
+          tarjeta.modeloIdx = -1;
+        }
         resumen.ordenesAsignadas++;
       }
       if (tm.personal) tarjeta.personal = tm.personal.toLocaleUpperCase('es-PE');
@@ -725,7 +1214,6 @@ export function aplicarDatosTareoATurno(params: {
       const maq = encontrarMaquinaExistente(maquinasSiguientes, ord.maquina, ord.codigoMaquina);
       if (!maq) return;
       const arr = ordenesPorMaq.get(maq.id) || [];
-      // Avoid duplicate exact OP+modelo in the same machine
       const yaExiste = arr.some(
         (x) =>
           x.op.toLowerCase() === ord.op.toLowerCase() &&
@@ -742,12 +1230,31 @@ export function aplicarDatosTareoATurno(params: {
         const inst = maq.multiOp ? idx + 1 : 1;
         const tarjeta = getOrCreateTarjeta(maq, inst);
         limpiarObsSiReemplazo(tarjeta);
+
         const catMatch = buscarEnCatalogo(catalogo, ord.op);
         const opFinal = catMatch ? catMatch.op : ord.op;
-        const modeloIdx = resolverModeloIndice(catMatch, maq, ord.modelo, ord.descripcion, ord.sap);
+        const maqAntes = encontrarMaquinaExistente(maquinasActuales, ord.maquina, ord.codigoMaquina);
+        const opNorm = normalizarOpComparacion(opFinal, catalogo);
+        const ordenKey = `${normalizarClave(maqAntes?.codigo || ord.codigoMaquina || maqAntes?.nombre || ord.maquina)}||${opNorm}`;
+        const decOrden = decisiones?.soloOrdenesPorClave?.[ordenKey];
+        if (decOrden && !decOrden.incluir) return;
+
+        const mismaOpActual = normalizarOpComparacion(tarjeta.op, catalogo) === opNorm;
+        const modeloIdxTareo = resolverModeloIndice(catMatch, maq, ord.modelo, ord.descripcion, ord.sap);
+
+        let modeloIdxFinal = tarjeta.modeloIdx;
+        if (maq.tipoProducto === 'pp') {
+          modeloIdxFinal = -1;
+        } else if (decOrden && decOrden.modeloIdx >= 0) {
+          modeloIdxFinal = decOrden.modeloIdx;
+        } else if (modeloIdxTareo >= 0) {
+          modeloIdxFinal = modeloIdxTareo;
+        } else if (!mismaOpActual) {
+          modeloIdxFinal = -1;
+        }
 
         tarjeta.op = opFinal;
-        tarjeta.modeloIdx = modeloIdx;
+        tarjeta.modeloIdx = modeloIdxFinal;
         if (ord.pliego !== undefined && ord.pliego !== '') tarjeta.pliego = ord.pliego;
         if (ord.personal) tarjeta.personal = ord.personal.toLocaleUpperCase('es-PE');
         if (ord.objetivo && ord.objetivo > 0) tarjeta.objetivo = ord.objetivo;
@@ -766,82 +1273,203 @@ export function aplicarDatosTareoATurno(params: {
   }
 
   if (opciones.cargarProducciones) {
-    const maquinasLimpiadasParaReemplazo = new Set<string>();
+    // If interactive decisions were provided (from CargarTareoModal's verify & split UI), apply them per grouped item
+    if (decisiones?.produccionesPorClave) {
+      const analisis = analizarTareoContraTurno({
+        payload,
+        maquinasActuales,
+        turnoActual,
+        catalogo,
+      });
 
-    payload.producciones.forEach((prod) => {
-      const maq = encontrarMaquinaExistente(maquinasSiguientes, prod.maquina, prod.codigoMaquina);
-      if (!maq) return;
+      analisis.producciones.forEach((item) => {
+        const dec = decisiones.produccionesPorClave?.[item.key];
+        if (!dec || !dec.incluir) return;
+        if (dec.cantidadObjetivo <= 0 && dec.mermaObjetivo <= 0) return;
 
-      // Pick target tarjeta matching OP if multiOp, else instancia 1
-      let tarjeta = getOrCreateTarjeta(maq, 1);
-      if (maq.multiOp && prod.op) {
-        const encontradas = turnoSiguiente.filter((t) => t.maquinaId === maq.id);
-        const matchOp = encontradas.find(
-          (t) => t.op && t.op.toLowerCase() === prod.op.toLowerCase()
-        );
-        if (matchOp) {
-          tarjeta = matchOp;
+        const maq = encontrarMaquinaExistente(maquinasSiguientes, item.maquinaNombre, item.codigoMaquina);
+        if (!maq) return;
+
+        let tarjeta = getOrCreateTarjeta(maq, 1);
+        if (maq.multiOp && item.opCatalogo) {
+          const encontradas = turnoSiguiente.filter((t) => t.maquinaId === maq.id);
+          const matchOp = encontradas.find(
+            (t) => normalizarOpComparacion(t.op, catalogo) === normalizarOpComparacion(item.opCatalogo, catalogo)
+          );
+          if (matchOp) tarjeta = matchOp;
         }
-      }
 
-      if (opciones.modoProducciones === 'reemplazar') {
-        const replaceKey = `${maq.id}#${tarjeta.instancia || 1}`;
-        if (!maquinasLimpiadasParaReemplazo.has(replaceKey)) {
-          tarjeta.registros = [];
-          limpiarObsSiReemplazo(tarjeta);
-          maquinasLimpiadasParaReemplazo.add(replaceKey);
+        const opNormItem = normalizarOpComparacion(item.opCatalogo, catalogo);
+
+        if (dec.accion === 'reemplazar') {
+          tarjeta.registros = (tarjeta.registros || []).filter(
+            (r) => normalizarOpComparacion(r.op || tarjeta.op, catalogo) !== opNormItem
+          );
+          if (item.observacion) {
+            tarjeta.observaciones = item.observacion;
+          }
         }
-      }
 
-      const catMatch = prod.op ? buscarEnCatalogo(catalogo, prod.op) : null;
-      const opFinal = catMatch ? catMatch.op : prod.op || tarjeta.op;
-      const modeloIdx =
-        catMatch && opFinal
-          ? resolverModeloIndice(catMatch, maq, prod.modelo, prod.descripcion, prod.sap)
-          : tarjeta.modeloIdx;
+        const catMatch = item.opCatalogo ? buscarEnCatalogo(catalogo, item.opCatalogo) : null;
+        const opFinal = catMatch ? catMatch.op : item.opCatalogo || tarjeta.op;
 
-      if (!tarjeta.op && opFinal) {
-        tarjeta.op = opFinal;
-        tarjeta.modeloIdx = modeloIdx;
-      }
-      if (!tarjeta.personal && prod.personal) {
-        tarjeta.personal = prod.personal.toLocaleUpperCase('es-PE');
-      }
-
-      const modeloResuelto = resolverModelo(catMatch, maq.tipoProducto === 'pp' ? -1 : modeloIdx);
-      const descFinal =
-        limpiarTexto(prod.descripcion) ||
-        modeloResuelto.descripcion ||
-        limpiarTexto(prod.modelo);
-      const sapFinal = limpiarTexto(prod.sap) || modeloResuelto.sap || '';
-      const obsProd = limpiarTexto(prod.observacion);
-
-      if (obsProd) {
-        const actualObs = (tarjeta.observaciones || '').trim();
-        const partes = actualObs ? actualObs.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean) : [];
-        if (!partes.some((p) => p.toLowerCase() === obsProd.toLowerCase())) {
-          partes.push(obsProd);
+        if (!tarjeta.op && opFinal) {
+          tarjeta.op = opFinal;
         }
-        tarjeta.observaciones = partes.join(' / ');
-      }
+        if (!tarjeta.personal && item.personal) {
+          tarjeta.personal = item.personal.toLocaleUpperCase('es-PE');
+        }
+        if (!tarjeta.pliego && item.pliego !== '') {
+          tarjeta.pliego = item.pliego;
+        }
 
-      const nuevoReg: RegistroTurno = {
-        id: `tareo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        op: opFinal,
-        descripcion: descFinal,
-        sap: sapFinal,
-        pliego: prod.pliego !== undefined && prod.pliego !== '' ? prod.pliego : tarjeta.pliego || '',
-        cantidad: prod.cantidad,
-        merma: prod.merma,
-        observacion: obsProd,
-        fecha: prod.fecha || new Date().toISOString(),
-      };
+        const obsProd = limpiarTexto(item.observacion);
+        if (obsProd) {
+          const actualObs = (tarjeta.observaciones || '').trim();
+          const partes = actualObs ? actualObs.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean) : [];
+          if (!partes.some((p) => p.toLowerCase() === obsProd.toLowerCase())) {
+            partes.push(obsProd);
+          }
+          tarjeta.observaciones = partes.join(' / ');
+        }
 
-      tarjeta.registros = [nuevoReg, ...(tarjeta.registros || [])];
-      resumen.registrosCargados++;
-      resumen.totalCantidad += prod.cantidad;
-      resumen.totalMerma += prod.merma;
-    });
+        const tieneSplitModelos =
+          dec.distribucionModelos &&
+          dec.distribucionModelos.some((d) => d.cantidad > 0 || d.merma > 0);
+
+        if (tieneSplitModelos && dec.distribucionModelos) {
+          let primerModeloElegido = -1;
+          dec.distribucionModelos.forEach((d, idxD) => {
+            if (d.cantidad <= 0 && d.merma <= 0) return;
+            if (primerModeloElegido < 0 && d.modeloIdx >= 0) {
+              primerModeloElegido = d.modeloIdx;
+            }
+            const modeloRes = resolverModelo(catMatch, maq.tipoProducto === 'pp' ? -1 : d.modeloIdx);
+            const nuevoReg: RegistroTurno = {
+              id: `tareo-${Date.now()}-${idxD}-${Math.random().toString(36).slice(2, 7)}`,
+              op: opFinal,
+              descripcion: modeloRes.descripcion,
+              sap: modeloRes.sap || '',
+              pliego: item.pliego !== '' ? item.pliego : tarjeta.pliego || '',
+              cantidad: d.cantidad,
+              merma: d.merma,
+              observacion: obsProd,
+              fecha: item.fecha || new Date().toISOString(),
+            };
+            tarjeta.registros = [nuevoReg, ...(tarjeta.registros || [])];
+            resumen.registrosCargados++;
+            resumen.totalCantidad += d.cantidad;
+            resumen.totalMerma += d.merma;
+          });
+          if (primerModeloElegido >= 0 && maq.tipoProducto !== 'pp') {
+            tarjeta.modeloIdx = primerModeloElegido;
+          }
+        } else {
+          const modeloIdxUso =
+            maq.tipoProducto === 'pp'
+              ? -1
+              : item.modeloIdxTareo >= 0
+              ? item.modeloIdxTareo
+              : tarjeta.modeloIdx;
+          if (modeloIdxUso >= 0 && tarjeta.modeloIdx < 0) {
+            tarjeta.modeloIdx = modeloIdxUso;
+          }
+          const modeloRes = resolverModelo(catMatch, maq.tipoProducto === 'pp' ? -1 : modeloIdxUso);
+          const nuevoReg: RegistroTurno = {
+            id: `tareo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            op: opFinal,
+            descripcion: modeloRes.descripcion,
+            sap: modeloRes.sap || '',
+            pliego: item.pliego !== '' ? item.pliego : tarjeta.pliego || '',
+            cantidad: dec.cantidadObjetivo,
+            merma: dec.mermaObjetivo,
+            observacion: obsProd,
+            fecha: item.fecha || new Date().toISOString(),
+          };
+          tarjeta.registros = [nuevoReg, ...(tarjeta.registros || [])];
+          resumen.registrosCargados++;
+          resumen.totalCantidad += dec.cantidadObjetivo;
+          resumen.totalMerma += dec.mermaObjetivo;
+        }
+      });
+    } else {
+      // Legacy / non-interactive fallback
+      const maquinasLimpiadasParaReemplazo = new Set<string>();
+
+      payload.producciones.forEach((prod) => {
+        const maq = encontrarMaquinaExistente(maquinasSiguientes, prod.maquina, prod.codigoMaquina);
+        if (!maq) return;
+
+        let tarjeta = getOrCreateTarjeta(maq, 1);
+        if (maq.multiOp && prod.op) {
+          const encontradas = turnoSiguiente.filter((t) => t.maquinaId === maq.id);
+          const matchOp = encontradas.find(
+            (t) => t.op && t.op.toLowerCase() === prod.op.toLowerCase()
+          );
+          if (matchOp) {
+            tarjeta = matchOp;
+          }
+        }
+
+        if (opciones.modoProducciones === 'reemplazar') {
+          const replaceKey = `${maq.id}#${tarjeta.instancia || 1}`;
+          if (!maquinasLimpiadasParaReemplazo.has(replaceKey)) {
+            tarjeta.registros = [];
+            limpiarObsSiReemplazo(tarjeta);
+            maquinasLimpiadasParaReemplazo.add(replaceKey);
+          }
+        }
+
+        const catMatch = prod.op ? buscarEnCatalogo(catalogo, prod.op) : null;
+        const opFinal = catMatch ? catMatch.op : prod.op || tarjeta.op;
+        const modeloIdx =
+          catMatch && opFinal
+            ? resolverModeloIndice(catMatch, maq, prod.modelo, prod.descripcion, prod.sap)
+            : tarjeta.modeloIdx;
+
+        if (!tarjeta.op && opFinal) {
+          tarjeta.op = opFinal;
+          tarjeta.modeloIdx = modeloIdx;
+        }
+        if (!tarjeta.personal && prod.personal) {
+          tarjeta.personal = prod.personal.toLocaleUpperCase('es-PE');
+        }
+
+        const modeloResuelto = resolverModelo(catMatch, maq.tipoProducto === 'pp' ? -1 : modeloIdx);
+        const descFinal =
+          limpiarTexto(prod.descripcion) ||
+          modeloResuelto.descripcion ||
+          limpiarTexto(prod.modelo);
+        const sapFinal = limpiarTexto(prod.sap) || modeloResuelto.sap || '';
+        const obsProd = limpiarTexto(prod.observacion);
+
+        if (obsProd) {
+          const actualObs = (tarjeta.observaciones || '').trim();
+          const partes = actualObs ? actualObs.split(/\s*\/\s*/).map((s) => s.trim()).filter(Boolean) : [];
+          if (!partes.some((p) => p.toLowerCase() === obsProd.toLowerCase())) {
+            partes.push(obsProd);
+          }
+          tarjeta.observaciones = partes.join(' / ');
+        }
+
+        const nuevoReg: RegistroTurno = {
+          id: `tareo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          op: opFinal,
+          descripcion: descFinal,
+          sap: sapFinal,
+          pliego: prod.pliego !== undefined && prod.pliego !== '' ? prod.pliego : tarjeta.pliego || '',
+          cantidad: prod.cantidad,
+          merma: prod.merma,
+          observacion: obsProd,
+          fecha: prod.fecha || new Date().toISOString(),
+        };
+
+        tarjeta.registros = [nuevoReg, ...(tarjeta.registros || [])];
+        resumen.registrosCargados++;
+        resumen.totalCantidad += prod.cantidad;
+        resumen.totalMerma += prod.merma;
+      });
+    }
   }
 
   return {
@@ -850,3 +1478,4 @@ export function aplicarDatosTareoATurno(params: {
     resumen,
   };
 }
+

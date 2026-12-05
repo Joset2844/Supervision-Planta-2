@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   X,
@@ -15,23 +15,45 @@ import {
   TrendingUp,
   ChevronDown,
   ChevronUp,
+  AlertTriangle,
+  CheckCircle2,
+  Layers,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { STORAGE_KEYS } from '../../services/storage';
 import { copiarAlPortapapeles } from '../../services/reports';
 import {
+  AnalisisTareoResultado,
   AplicarTareoOpciones,
+  ItemOrdenTareoRevisado,
+  ItemProdTareoRevisado,
   TAREO_CONFIG_DEFAULT,
+  TareoDecisionUsuario,
   TareoFuenteConfig,
   TareoPayloadNormalizado,
+  analizarTareoContraTurno,
   aplicarDatosTareoATurno,
   consultarMonitorTareoPorConfig,
+  distribuirMermaProporcional,
   normalizarPayloadTareo,
   parsearWorkbookTareo,
 } from '../../services/tareoImport';
 
 interface CargarTareoModalProps {
   onClose: () => void;
+}
+
+interface EstadoProdUI {
+  incluir: boolean;
+  accion: 'agregar' | 'reemplazar';
+  cantPorModelo: Record<number, number>;
+  mermaPorModelo: Record<number, number>;
+  mermaEditadaManual: boolean;
+}
+
+interface EstadoOrdenUI {
+  incluir: boolean;
+  modeloIdx: number;
 }
 
 const CONTRATO_JSON_EJEMPLO = `{
@@ -41,10 +63,10 @@ const CONTRATO_JSON_EJEMPLO = `{
     { "nombre": "T-01", "codigo": "MAQ01", "area": "vasos_envases", "tipoProducto": "pt", "activa": true }
   ],
   "ordenes": [
-    { "maquina": "T-01", "op": "260123", "modelo": "ROJO", "personal": "JUAN PEREZ", "objetivo": 20000 }
+    { "maquina": "T-01", "op": "260123", "personal": "JUAN PEREZ", "objetivo": 20000 }
   ],
   "producciones": [
-    { "maquina": "T-01", "op": "260123", "modelo": "ROJO", "cantidad": 5000, "merma": 120, "observacion": "Avance tareo" }
+    { "maquina": "T-01", "op": "260123", "cantidad": 10000, "merma": 120, "observacion": "Avance tareo" }
   ]
 }`;
 
@@ -70,12 +92,15 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
   const [payload, setPayload] = useState<TareoPayloadNormalizado | null>(null);
   const [opciones, setOpciones] = useState<AplicarTareoOpciones>({
     cargarMaquinas: true,
-    soloActivarImportadas: true,
+    soloActivarImportadas: false,
     cargarOrdenes: true,
     cargarProducciones: true,
-    modoProducciones: 'reemplazar',
+    modoProducciones: 'verificar',
   });
   const [aplicarFechaTurno, setAplicarFechaTurno] = useState(false);
+
+  const [prodEstados, setProdEstados] = useState<Record<string, EstadoProdUI>>({});
+  const [ordenEstados, setOrdenEstados] = useState<Record<string, EstadoOrdenUI>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -85,6 +110,84 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
       localStorage.setItem(STORAGE_KEYS.TAREO_CONFIG, JSON.stringify(next));
     } catch {}
   };
+
+  const analisis: AnalisisTareoResultado | null = useMemo(() => {
+    if (!payload) return null;
+    return analizarTareoContraTurno({
+      payload,
+      maquinasActuales: maquinas,
+      turnoActual: turno,
+      catalogo,
+    });
+  }, [payload, maquinas, turno, catalogo]);
+
+  // Initialize / sync per-item decisions whenever payload or global mode changes
+  useEffect(() => {
+    if (!analisis) {
+      setProdEstados({});
+      setOrdenEstados({});
+      return;
+    }
+
+    const nextProd: Record<string, EstadoProdUI> = {};
+    analisis.producciones.forEach((item) => {
+      let incluir = true;
+      let accion: 'agregar' | 'reemplazar' = 'agregar';
+
+      if (opciones.modoProducciones === 'verificar') {
+        if (item.estado === 'sin_cambios') {
+          incluir = false;
+          accion = 'agregar';
+        } else if (item.estado === 'mayor_en_prod') {
+          incluir = false;
+          accion = 'reemplazar';
+        } else if (item.estado === 'incremento') {
+          incluir = item.deltaCantidad > 0 || item.deltaMerma > 0;
+          accion = 'agregar';
+        } else {
+          incluir = true;
+          accion = 'agregar';
+        }
+      } else if (opciones.modoProducciones === 'reemplazar') {
+        incluir = true;
+        accion = 'reemplazar';
+      } else {
+        incluir = true;
+        accion = 'agregar';
+      }
+
+      const cantInit: Record<number, number> = {};
+      const mermaInit: Record<number, number> = {};
+      item.modelosOpciones.forEach((m) => {
+        cantInit[m.modeloIdx] = 0;
+        mermaInit[m.modeloIdx] = 0;
+      });
+
+      nextProd[item.key] = {
+        incluir,
+        accion,
+        cantPorModelo: cantInit,
+        mermaPorModelo: mermaInit,
+        mermaEditadaManual: false,
+      };
+    });
+    setProdEstados(nextProd);
+
+    const nextOrd: Record<string, EstadoOrdenUI> = {};
+    analisis.ordenes.forEach((ord) => {
+      const modeloPre =
+        ord.modeloIdxTareo >= 0
+          ? ord.modeloIdxTareo
+          : ord.modeloIdxActual >= 0
+          ? ord.modeloIdxActual
+          : -1;
+      nextOrd[ord.key] = {
+        incluir: true,
+        modeloIdx: modeloPre,
+      };
+    });
+    setOrdenEstados(nextOrd);
+  }, [analisis, opciones.modoProducciones]);
 
   const procesarPayload = (norm: TareoPayloadNormalizado) => {
     const totalItems = norm.maquinas.length + norm.ordenes.length + norm.producciones.length;
@@ -160,25 +263,254 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
     }
   };
 
+  const getObjetivosItem = (item: ItemProdTareoRevisado, est?: EstadoProdUI) => {
+    if (!est || !est.incluir) return { cantidadObjetivo: 0, mermaObjetivo: 0 };
+    if (est.accion === 'agregar' && item.estado === 'incremento') {
+      return {
+        cantidadObjetivo: item.deltaCantidad,
+        mermaObjetivo: item.deltaMerma,
+      };
+    }
+    return {
+      cantidadObjetivo: item.tareoCantidad,
+      mermaObjetivo: item.tareoMerma,
+    };
+  };
+
+  const actualizarCantModelo = (
+    item: ItemProdTareoRevisado,
+    modeloIdx: number,
+    valorBruto: number
+  ) => {
+    setProdEstados((prev) => {
+      const est = prev[item.key];
+      if (!est) return prev;
+      const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+
+      const sumaOtros = item.modelosOpciones.reduce((acc, mo) => {
+        if (mo.modeloIdx === modeloIdx) return acc;
+        return acc + (est.cantPorModelo[mo.modeloIdx] || 0);
+      }, 0);
+
+      const maxPermitido = Math.max(0, cantidadObjetivo - sumaOtros);
+      const valClamped = Math.min(Math.max(0, Math.round(valorBruto)), maxPermitido);
+
+      const nextCant = { ...est.cantPorModelo, [modeloIdx]: valClamped };
+      let nextMerma = est.mermaPorModelo;
+
+      if (!est.mermaEditadaManual && mermaObjetivo > 0) {
+        const dist = item.modelosOpciones.map((mo) => ({
+          modeloIdx: mo.modeloIdx,
+          cantidad: nextCant[mo.modeloIdx] || 0,
+        }));
+        nextMerma = distribuirMermaProporcional(dist, mermaObjetivo);
+      }
+
+      return {
+        ...prev,
+        [item.key]: {
+          ...est,
+          cantPorModelo: nextCant,
+          mermaPorModelo: nextMerma,
+        },
+      };
+    });
+  };
+
+  const actualizarMermaModelo = (
+    item: ItemProdTareoRevisado,
+    modeloIdx: number,
+    valorBruto: number
+  ) => {
+    setProdEstados((prev) => {
+      const est = prev[item.key];
+      if (!est) return prev;
+      const { mermaObjetivo } = getObjetivosItem(item, est);
+
+      const sumaOtras = item.modelosOpciones.reduce((acc, mo) => {
+        if (mo.modeloIdx === modeloIdx) return acc;
+        return acc + (est.mermaPorModelo[mo.modeloIdx] || 0);
+      }, 0);
+
+      const maxPermitido = Math.max(0, mermaObjetivo - sumaOtras);
+      const valClamped = Math.min(Math.max(0, Math.round(valorBruto)), maxPermitido);
+
+      return {
+        ...prev,
+        [item.key]: {
+          ...est,
+          mermaEditadaManual: true,
+          mermaPorModelo: { ...est.mermaPorModelo, [modeloIdx]: valClamped },
+        },
+      };
+    });
+  };
+
+  const limpiarModelosItem = (item: ItemProdTareoRevisado) => {
+    setProdEstados((prev) => {
+      const est = prev[item.key];
+      if (!est) return prev;
+      const cZero: Record<number, number> = {};
+      const mZero: Record<number, number> = {};
+      item.modelosOpciones.forEach((mo) => {
+        cZero[mo.modeloIdx] = 0;
+        mZero[mo.modeloIdx] = 0;
+      });
+      return {
+        ...prev,
+        [item.key]: {
+          ...est,
+          cantPorModelo: cZero,
+          mermaPorModelo: mZero,
+          mermaEditadaManual: false,
+        },
+      };
+    });
+  };
+
+  // Determine orders that need model selection (either because no active production, or production was unchecked)
+  const ordenesQueRequierenRevision = useMemo(() => {
+    if (!analisis || !opciones.cargarOrdenes) return [] as ItemOrdenTareoRevisado[];
+    return analisis.ordenes.filter((ord) => {
+      if (!ord.esMultiModelo || ord.modeloIdxTareo >= 0 || ord.tipoProducto === 'pp') return false;
+      // Check if an included production item already covers this (maquina, op) with cantidadObjetivo > 0
+      const prodCubierta =
+        opciones.cargarProducciones &&
+        analisis.producciones.some((p) => {
+          const est = prodEstados[p.key];
+          if (!est || !est.incluir) return false;
+          const { cantidadObjetivo } = getObjetivosItem(p, est);
+          if (cantidadObjetivo <= 0) return false;
+          return p.key.startsWith(`${ord.key}||`);
+        });
+      return !prodCubierta;
+    });
+  }, [analisis, opciones.cargarOrdenes, opciones.cargarProducciones, prodEstados]);
+
+  // Validation: check any pending multi-model balance or model choice
+  const erroresValidacion = useMemo(() => {
+    if (!analisis) return [] as string[];
+    const errs: string[] = [];
+
+    if (opciones.cargarProducciones) {
+      analisis.producciones.forEach((item) => {
+        const est = prodEstados[item.key];
+        if (!est || !est.incluir || !item.requiereCuadrarModelos) return;
+        const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+        if (cantidadObjetivo > 0) {
+          const asignado = item.modelosOpciones.reduce(
+            (s, mo) => s + (est.cantPorModelo[mo.modeloIdx] || 0),
+            0
+          );
+          if (asignado !== cantidadObjetivo) {
+            const faltante = cantidadObjetivo - asignado;
+            errs.push(
+              `${item.maquinaNombre} · OP ${item.opCatalogo || item.op}: falta cuadrar ${faltante.toLocaleString('es-PE')} u entre sus modelos`
+            );
+          }
+        } else if (mermaObjetivo > 0) {
+          const mermaAsig = item.modelosOpciones.reduce(
+            (s, mo) => s + (est.mermaPorModelo[mo.modeloIdx] || 0),
+            0
+          );
+          if (mermaAsig !== mermaObjetivo) {
+            errs.push(
+              `${item.maquinaNombre} · OP ${item.opCatalogo || item.op}: falta cuadrar ${mermaObjetivo - mermaAsig} de merma entre sus modelos`
+            );
+          }
+        }
+      });
+    }
+
+    if (opciones.cargarOrdenes) {
+      ordenesQueRequierenRevision.forEach((ord) => {
+        const estOrd = ordenEstados[ord.key];
+        if (estOrd && !estOrd.incluir) return;
+        if (!estOrd || estOrd.modeloIdx < 0) {
+          errs.push(`${ord.maquinaNombre} · OP ${ord.opCatalogo || ord.op}: elige qué modelo está en producción`);
+        }
+      });
+    }
+
+    return errs;
+  }, [analisis, opciones.cargarProducciones, opciones.cargarOrdenes, prodEstados, ordenesQueRequierenRevision, ordenEstados]);
+
   const estadisticasPreview = useMemo(() => {
-    if (!payload) return null;
-    const totalCant = payload.producciones.reduce((s, p) => s + (p.cantidad || 0), 0);
-    const totalMerma = payload.producciones.reduce((s, p) => s + (p.merma || 0), 0);
+    if (!payload || !analisis) return null;
+    let totalCantPorAplicar = 0;
+    let totalMermaPorAplicar = 0;
+    let registrosAAplicar = 0;
+
+    analisis.producciones.forEach((item) => {
+      const est = prodEstados[item.key];
+      if (!est || !est.incluir) return;
+      const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+      if (cantidadObjetivo > 0 || mermaObjetivo > 0) {
+        registrosAAplicar++;
+        totalCantPorAplicar += cantidadObjetivo;
+        totalMermaPorAplicar += mermaObjetivo;
+      }
+    });
+
     return {
       maquinas: payload.maquinas.length,
       ordenes: payload.ordenes.length,
       producciones: payload.producciones.length,
-      totalCant,
-      totalMerma,
+      registrosAAplicar,
+      totalCantPorAplicar,
+      totalMermaPorAplicar,
+      nuevos: analisis.resumen.nuevos,
+      incrementos: analisis.resumen.incrementos,
+      sinCambios: analisis.resumen.sinCambios,
+      mayoresEnProd: analisis.resumen.mayoresEnProd,
     };
-  }, [payload]);
+  }, [payload, analisis, prodEstados]);
 
   const handleAplicar = () => {
-    if (!payload) return;
+    if (!payload || !analisis) return;
     if (!opciones.cargarMaquinas && !opciones.cargarOrdenes && !opciones.cargarProducciones) {
       setErrorMsg('Marca al menos una sección para cargar (Máquinas, OP en Producción o Cantidades/Merma).');
       return;
     }
+    if (erroresValidacion.length > 0) {
+      setErrorMsg(erroresValidacion[0]);
+      return;
+    }
+
+    const decisiones: TareoDecisionUsuario = {
+      soloOrdenesPorClave: {},
+      produccionesPorClave: {},
+    };
+
+    Object.entries(ordenEstados).forEach(([k, est]) => {
+      decisiones.soloOrdenesPorClave![k] = {
+        incluir: est.incluir,
+        modeloIdx: est.modeloIdx,
+      };
+    });
+
+    analisis.producciones.forEach((item) => {
+      const est = prodEstados[item.key];
+      if (!est) return;
+      const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+
+      let distribucionModelos = undefined;
+      if (item.requiereCuadrarModelos && est.incluir && (cantidadObjetivo > 0 || mermaObjetivo > 0)) {
+        distribucionModelos = item.modelosOpciones.map((mo) => ({
+          modeloIdx: mo.modeloIdx,
+          cantidad: est.cantPorModelo[mo.modeloIdx] || 0,
+          merma: est.mermaPorModelo[mo.modeloIdx] || 0,
+        }));
+      }
+
+      decisiones.produccionesPorClave![item.key] = {
+        incluir: est.incluir,
+        accion: est.accion,
+        cantidadObjetivo,
+        mermaObjetivo,
+        distribucionModelos,
+      };
+    });
 
     const { maquinasSiguientes, turnoSiguiente, resumen } = aplicarDatosTareoATurno({
       payload,
@@ -186,6 +518,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
       maquinasActuales: maquinas,
       turnoActual: turno,
       catalogo,
+      decisiones,
     });
 
     setMaquinas(maquinasSiguientes);
@@ -210,19 +543,19 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
       );
     }
 
-    showToast('ok', partes.length ? `Tareo cargado: ${partes.join(' · ')}` : 'Datos de Tareo aplicados');
+    showToast('ok', partes.length ? `Tareo aplicado: ${partes.join(' · ')}` : 'Verificación completada (sin cambios pendientes)');
     onClose();
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-xs">
-      <div className="bg-[#1A202C] border border-[#2D3748] rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+      <div className="bg-[#1A202C] border border-[#2D3748] rounded-2xl w-full max-w-3xl max-h-[93vh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#2D3748] bg-[#232A38]">
           <div className="flex items-center gap-2">
             <Download size={17} className="text-[#F2A93B]" />
             <h3 className="m-0 text-sm sm:text-base font-bold text-white uppercase font-['Oswald',sans-serif] tracking-wide">
-              Cargar desde Monitor de Tareo
+              Cargar y Verificar desde Monitor de Tareo
             </h3>
           </div>
           <button
@@ -417,7 +750,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                 value={textoJson}
                 onChange={(e) => setTextoJson(e.target.value)}
                 placeholder={CONTRATO_JSON_EJEMPLO}
-                className="w-full h-28 p-2 rounded-lg border border-[#4A5568] bg-[#12161F] text-white font-['IBM_Plex_Mono',monospace] text-[11px] outline-none focus:border-[#F2A93B]"
+                className="w-full h-24 p-2 rounded-lg border border-[#4A5568] bg-[#12161F] text-white font-['IBM_Plex_Mono',monospace] text-[11px] outline-none focus:border-[#F2A93B]"
               />
               <button
                 type="button"
@@ -425,7 +758,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                 className="w-full flex items-center justify-center gap-1.5 bg-[#F2A93B] text-[#12161F] py-2 px-3 rounded-lg text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105"
               >
                 <Check size={14} />
-                <span>Leer datos pegados</span>
+                <span>Leer y Verificar Datos</span>
               </button>
             </div>
           )}
@@ -476,12 +809,12 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
             </div>
           )}
 
-          {/* Preview & Selection */}
-          {payload && estadisticasPreview && (
+          {/* Verification & Model Splitting Section */}
+          {payload && analisis && estadisticasPreview && (
             <div className="bg-[#232A38] border border-[#F2A93B]/60 rounded-xl p-3 space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap border-b border-[#2D3748] pb-2">
                 <span className="text-xs font-bold uppercase tracking-wide text-[#F6AD55] font-['Oswald',sans-serif]">
-                  Datos listos para cargar al Turno
+                  Verificación vs Turno Actual en Producción
                 </span>
                 {(payload.fecha || payload.turno) && (
                   <label className="inline-flex items-center gap-1.5 text-[11px] text-[#CBD5E0] cursor-pointer">
@@ -499,9 +832,32 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                 )}
               </div>
 
-              {/* Qué secciones aplicar */}
+              {/* Status summary pills */}
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {estadisticasPreview.nuevos > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#38A169]/20 border border-[#38A169]/40 text-[#68D391] font-semibold">
+                    {estadisticasPreview.nuevos} nuevo(s)
+                  </span>
+                )}
+                {estadisticasPreview.incrementos > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#2B6CB0]/25 border border-[#63B3ED]/40 text-[#93C5FD] font-semibold">
+                    {estadisticasPreview.incrementos} con diferencia por agregar
+                  </span>
+                )}
+                {estadisticasPreview.sinCambios > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#1A202C] border border-[#4A5568] text-[#A0AEC0] font-semibold">
+                    {estadisticasPreview.sinCambios} ya igual(es) (omitido)
+                  </span>
+                )}
+                {estadisticasPreview.mayoresEnProd > 0 && (
+                  <span className="px-2 py-0.5 rounded-md bg-[#F2A93B]/20 border border-[#F2A93B]/40 text-[#F6AD55] font-semibold">
+                    {estadisticasPreview.mayoresEnProd} ya mayor en Producción
+                  </span>
+                )}
+              </div>
+
+              {/* Global Sync Mode */}
               <div className="space-y-2">
-                {/* 1. Máquinas */}
                 <label className="flex items-start gap-2 p-2 rounded-lg bg-[#1A202C] border border-[#2D3748] cursor-pointer">
                   <input
                     type="checkbox"
@@ -512,13 +868,10 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                   <div className="flex-1">
                     <div className="flex items-center gap-1.5 font-semibold text-white">
                       <Cpu size={13} className="text-[#F2A93B]" />
-                      <span>Máquinas ({estadisticasPreview.maquinas} detectadas)</span>
-                    </div>
-                    <div className="text-[11px] text-[#A0AEC0]">
-                      Activa las máquinas recibidas (y crea las que aún no existan en tu lista).
+                      <span>Activar máquinas detectadas ({estadisticasPreview.maquinas})</span>
                     </div>
                     {opciones.cargarMaquinas && (
-                      <label className="inline-flex items-center gap-1.5 mt-1.5 text-[11px] text-[#CBD5E0] cursor-pointer">
+                      <label className="inline-flex items-center gap-1.5 mt-1 text-[11px] text-[#CBD5E0] cursor-pointer">
                         <input
                           type="checkbox"
                           checked={opciones.soloActivarImportadas}
@@ -527,13 +880,12 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                           }
                           className="accent-[#F2A93B]"
                         />
-                        <span>Desactivar las máquinas que no vengan en Tareo</span>
+                        <span>Desactivar máquinas que no vengan en Tareo (cuidado si ya tienes otras activas)</span>
                       </label>
                     )}
                   </div>
                 </label>
 
-                {/* 2. OP en producción */}
                 <label className="flex items-start gap-2 p-2 rounded-lg bg-[#1A202C] border border-[#2D3748] cursor-pointer">
                   <input
                     type="checkbox"
@@ -544,16 +896,15 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                   <div className="flex-1">
                     <div className="flex items-center gap-1.5 font-semibold text-white">
                       <ClipboardList size={13} className="text-[#63B3ED]" />
-                      <span>OP en producción ({estadisticasPreview.ordenes} asignaciones)</span>
+                      <span>OP en producción, personal y paradas ({estadisticasPreview.ordenes} asignaciones)</span>
                     </div>
                     <div className="text-[11px] text-[#A0AEC0]">
-                      Asigna OP, modelo, personal y motivo de parada a cada máquina correspondiente.
+                      Conserva el modelo ya seleccionado si la máquina ya tenía esa OP en Producción.
                     </div>
                   </div>
                 </label>
 
-                {/* 3. Cantidades realizadas y merma */}
-                <div className="p-2 rounded-lg bg-[#1A202C] border border-[#2D3748] space-y-1.5">
+                <div className="p-2 rounded-lg bg-[#1A202C] border border-[#2D3748] space-y-2">
                   <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -565,22 +916,34 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                       <div className="flex items-center gap-1.5 font-semibold text-white flex-wrap">
                         <TrendingUp size={13} className="text-[#38A169]" />
                         <span>
-                          Cantidades realizadas y merma ({estadisticasPreview.producciones} registros ·{' '}
+                          Cantidades a aplicar ahora ({estadisticasPreview.registrosAAplicar} ítems ·{' '}
                           <span className="text-[#F6AD55] font-['IBM_Plex_Mono',monospace]">
-                            {estadisticasPreview.totalCant.toLocaleString('es-PE')} u
-                          </span>{' '}
-                          ·{' '}
-                          <span className="text-[#FC8181] font-['IBM_Plex_Mono',monospace]">
-                            {estadisticasPreview.totalMerma.toLocaleString('es-PE')} merma
+                            +{estadisticasPreview.totalCantPorAplicar.toLocaleString('es-PE')} u
                           </span>
+                          {estadisticasPreview.totalMermaPorAplicar > 0 && (
+                            <span className="text-[#FC8181] font-['IBM_Plex_Mono',monospace]">
+                              {' '}
+                              · {estadisticasPreview.totalMermaPorAplicar.toLocaleString('es-PE')} merma
+                            </span>
+                          )}
                           )
                         </span>
                       </div>
                     </div>
                   </label>
 
-                  {opciones.cargarProducciones && estadisticasPreview.producciones > 0 && (
+                  {opciones.cargarProducciones && analisis.producciones.length > 0 && (
                     <div className="pl-5 flex flex-wrap gap-3 text-[11px] text-[#CBD5E0]">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="modoProdTareo"
+                          checked={opciones.modoProducciones === 'verificar'}
+                          onChange={() => setOpciones((p) => ({ ...p, modoProducciones: 'verificar' }))}
+                          className="accent-[#F2A93B]"
+                        />
+                        <span className="text-[#68D391] font-semibold">Verificar y solo completar diferencias</span>
+                      </label>
                       <label className="inline-flex items-center gap-1.5 cursor-pointer">
                         <input
                           type="radio"
@@ -589,7 +952,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                           onChange={() => setOpciones((p) => ({ ...p, modoProducciones: 'reemplazar' }))}
                           className="accent-[#F2A93B]"
                         />
-                        <span>Reemplazar avances en esas máquinas</span>
+                        <span>Reemplazar OP importadas</span>
                       </label>
                       <label className="inline-flex items-center gap-1.5 cursor-pointer">
                         <input
@@ -599,68 +962,444 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                           onChange={() => setOpciones((p) => ({ ...p, modoProducciones: 'agregar' }))}
                           className="accent-[#F2A93B]"
                         />
-                        <span>Sumar como nuevos avances</span>
+                        <span>Sumar todo nuevo</span>
                       </label>
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Detalle breve */}
-              <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
-                {payload.producciones.slice(0, 20).map((p, i) => (
-                  <div
-                    key={`p-${i}`}
-                    className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#1A202C]/70 border border-[#2D3748] text-[11px]"
-                  >
-                    <span className="text-white truncate">
-                      <strong className="text-[#F6AD55] font-['IBM_Plex_Mono',monospace]">{p.maquina}</strong>
-                      {p.op ? ` · OP ${p.op}` : ''}
-                      {p.modelo ? ` (${p.modelo})` : ''}
-                    </span>
-                    <span className="font-['IBM_Plex_Mono',monospace] shrink-0">
-                      <strong className="text-[#68D391]">+{p.cantidad.toLocaleString('es-PE')} u</strong>
-                      {p.merma > 0 && <span className="text-[#FC8181] ml-1.5">-{p.merma} m</span>}
-                    </span>
+              {/* Interactive per-item reconciliation & model splitting */}
+              {opciones.cargarProducciones && analisis.producciones.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#CBD5E0]">
+                    <Layers size={13} className="text-[#F2A93B]" />
+                    <span>Detalle de producción y cuadre por modelo</span>
                   </div>
-                ))}
-                {payload.producciones.length === 0 &&
-                  payload.ordenes.slice(0, 20).map((o, i) => (
-                    <div
-                      key={`o-${i}`}
-                      className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#1A202C]/70 border border-[#2D3748] text-[11px]"
-                    >
-                      <span className="text-white truncate">
-                        <strong className="text-[#F6AD55] font-['IBM_Plex_Mono',monospace]">{o.maquina}</strong>
-                        {` · OP ${o.op}`}
-                        {o.modelo ? ` (${o.modelo})` : ''}
-                      </span>
-                      {o.personal && <span className="text-[#A0AEC0] truncate max-w-[140px]">{o.personal}</span>}
-                    </div>
-                  ))}
-              </div>
+
+                  {analisis.producciones.map((item) => {
+                    const est = prodEstados[item.key];
+                    if (!est) return null;
+                    const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+
+                    const totalCantAsig = item.modelosOpciones.reduce(
+                      (s, mo) => s + (est.cantPorModelo[mo.modeloIdx] || 0),
+                      0
+                    );
+                    const restanteCant = Math.max(0, cantidadObjetivo - totalCantAsig);
+
+                    const totalMermaAsig = item.modelosOpciones.reduce(
+                      (s, mo) => s + (est.mermaPorModelo[mo.modeloIdx] || 0),
+                      0
+                    );
+                    const restanteMerma = Math.max(0, mermaObjetivo - totalMermaAsig);
+
+                    const badgeEstado =
+                      item.estado === 'nuevo'
+                        ? { txt: 'Nuevo', cls: 'bg-[#38A169]/20 text-[#68D391] border-[#38A169]/40' }
+                        : item.estado === 'sin_cambios'
+                        ? { txt: 'Ya igual en Prod.', cls: 'bg-[#2D3748] text-[#A0AEC0] border-[#4A5568]' }
+                        : item.estado === 'incremento'
+                        ? {
+                            txt: `Diferencia +${item.deltaCantidad.toLocaleString('es-PE')} u`,
+                            cls: 'bg-[#2B6CB0]/25 text-[#93C5FD] border-[#63B3ED]/40',
+                          }
+                        : {
+                            txt: `Prod. tiene más (${item.actualCantidad.toLocaleString('es-PE')} u)`,
+                            cls: 'bg-[#F2A93B]/20 text-[#F6AD55] border-[#F2A93B]/40',
+                          };
+
+                    return (
+                      <div
+                        key={item.key}
+                        className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
+                          est.incluir
+                            ? item.requiereCuadrarModelos &&
+                              ((cantidadObjetivo > 0 && restanteCant > 0) ||
+                                (cantidadObjetivo === 0 && mermaObjetivo > 0 && restanteMerma > 0))
+                              ? 'bg-[#1A202C] border-[#F2A93B]'
+                              : 'bg-[#1A202C] border-[#4A5568]'
+                            : 'bg-[#12161F]/70 border-[#2D3748] opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2 flex-wrap">
+                          <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={est.incluir}
+                              onChange={(e) =>
+                                setProdEstados((prev) => ({
+                                  ...prev,
+                                  [item.key]: { ...est, incluir: e.target.checked },
+                                }))
+                              }
+                              className="accent-[#F2A93B] w-4 h-4 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
+                                  {item.maquinaNombre}
+                                </span>
+                                {item.opCatalogo && (
+                                  <span className="font-['IBM_Plex_Mono',monospace] text-[#F6AD55] font-bold">
+                                    OP {item.opCatalogo}
+                                  </span>
+                                )}
+                                <span className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${badgeEstado.cls}`}>
+                                  {badgeEstado.txt}
+                                </span>
+                                {item.esMultiModelo && item.modeloIdxTareo < 0 && item.tipoProducto !== 'pp' && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F2A93B]/20 border border-[#F2A93B]/40 text-[#F6AD55] font-bold">
+                                    {item.modelosOpciones.length} modelos
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[#A0AEC0] flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5">
+                                <span>
+                                  Tareo:{' '}
+                                  <strong className="text-white font-['IBM_Plex_Mono',monospace]">
+                                    {item.tareoCantidad.toLocaleString('es-PE')} u
+                                  </strong>
+                                  {item.tareoMerma > 0 && ` / ${item.tareoMerma} m`}
+                                </span>
+                                {(item.actualCantidad > 0 || item.actualMerma > 0) && (
+                                  <span>
+                                    Ya en Producción:{' '}
+                                    <strong className="text-[#93C5FD] font-['IBM_Plex_Mono',monospace]">
+                                      {item.actualCantidad.toLocaleString('es-PE')} u
+                                    </strong>
+                                    {item.actualMerma > 0 && ` / ${item.actualMerma} m`}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </label>
+
+                          {/* Per-item action switcher when item already exists in Production */}
+                          {est.incluir && (item.estado === 'incremento' || item.estado === 'mayor_en_prod') && (
+                            <div className="inline-flex p-0.5 bg-[#12161F] rounded-lg border border-[#2D3748] text-[10px] shrink-0">
+                              {item.estado === 'incremento' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setProdEstados((prev) => ({
+                                      ...prev,
+                                      [item.key]: {
+                                        ...est,
+                                        accion: 'agregar',
+                                        mermaEditadaManual: false,
+                                      },
+                                    }))
+                                  }
+                                  className={`py-0.5 px-2 rounded cursor-pointer font-semibold ${
+                                    est.accion === 'agregar'
+                                      ? 'bg-[#2B6CB0] text-white'
+                                      : 'text-[#A0AEC0] hover:text-white'
+                                  }`}
+                                >
+                                  Solo +{item.deltaCantidad.toLocaleString('es-PE')}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProdEstados((prev) => ({
+                                    ...prev,
+                                    [item.key]: {
+                                      ...est,
+                                      accion: 'reemplazar',
+                                      mermaEditadaManual: false,
+                                    },
+                                  }))
+                                }
+                                className={`py-0.5 px-2 rounded cursor-pointer font-semibold ${
+                                  est.accion === 'reemplazar'
+                                    ? 'bg-[#F2A93B] text-[#12161F]'
+                                    : 'text-[#A0AEC0] hover:text-white'
+                                }`}
+                              >
+                                Reemplazar ({item.tareoCantidad.toLocaleString('es-PE')})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Existing breakdown in Producción if any */}
+                        {item.detalleActual.length > 0 && (
+                          <div className="px-2 py-1 rounded bg-[#12161F] border border-[#2D3748] text-[10.5px] text-[#CBD5E0] flex flex-wrap gap-x-2 gap-y-0.5">
+                            <span className="text-[#A0AEC0]">Registrado ahora:</span>
+                            {item.detalleActual.map((d, di) => (
+                              <span key={di} className="font-['IBM_Plex_Mono',monospace]">
+                                {d.descripcion} ({d.cantidad.toLocaleString('es-PE')} u)
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Multi-model distribution panel with strict cap */}
+                        {est.incluir && item.requiereCuadrarModelos && (cantidadObjetivo > 0 || mermaObjetivo > 0) && (
+                          <div className="bg-[#12161F] border border-[#F2A93B]/50 rounded-xl p-2.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[11px] font-bold text-[#F6AD55]">
+                                Cuadrar modelos de OP {item.opCatalogo || item.op} (máx.{' '}
+                                {cantidadObjetivo > 0
+                                  ? `${cantidadObjetivo.toLocaleString('es-PE')} u`
+                                  : `${mermaObjetivo.toLocaleString('es-PE')} merma`}
+                                ):
+                              </span>
+                              <div className="flex items-center gap-2 font-['IBM_Plex_Mono',monospace] text-[11px]">
+                                {cantidadObjetivo > 0 && (
+                                  <>
+                                    <span className="text-[#CBD5E0]">
+                                      Asignado: <strong className="text-white">{totalCantAsig.toLocaleString('es-PE')}</strong>
+                                    </span>
+                                    {restanteCant === 0 ? (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#38A169]/20 text-[#68D391] font-bold">
+                                        <CheckCircle2 size={11} /> Cuadrado
+                                      </span>
+                                    ) : (
+                                      <span className="px-1.5 py-0.5 rounded bg-[#F2A93B]/20 text-[#F6AD55] font-bold">
+                                        Falta: {restanteCant.toLocaleString('es-PE')} u
+                                      </span>
+                                    )}
+                                  </>
+                                )}
+                                {totalCantAsig > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => limpiarModelosItem(item)}
+                                    className="text-[10px] text-[#A0AEC0] hover:text-[#FC8181] underline cursor-pointer font-sans"
+                                  >
+                                    Limpiar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {item.modelosOpciones.map((mo) => {
+                                const valCant = est.cantPorModelo[mo.modeloIdx] || 0;
+                                const valMerma = est.mermaPorModelo[mo.modeloIdx] || 0;
+                                const maxParaEste = valCant + restanteCant;
+                                const maxMermaParaEste = valMerma + restanteMerma;
+                                const bloqueadoCant = restanteCant === 0 && valCant === 0;
+
+                                return (
+                                  <div
+                                    key={mo.modeloIdx}
+                                    className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 rounded-lg border ${
+                                      valCant > 0 || valMerma > 0
+                                        ? 'bg-[#232A38] border-[#F2A93B]/50'
+                                        : 'bg-[#1A202C]/70 border-[#2D3748]'
+                                    }`}
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="text-xs font-bold text-white truncate">
+                                        {mo.nombre}
+                                      </div>
+                                      <div className="text-[10px] text-[#A0AEC0] flex flex-wrap gap-2">
+                                        {mo.sap && <span className="font-['IBM_Plex_Mono',monospace]">SAP {mo.sap}</span>}
+                                        {mo.cantidadTotal > 0 && (
+                                          <span className="font-['IBM_Plex_Mono',monospace]">
+                                            Meta: {mo.cantidadTotal.toLocaleString('es-PE')} u
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {cantidadObjetivo > 0 && (
+                                        <>
+                                          <input
+                                            type="number"
+                                            inputMode="numeric"
+                                            min={0}
+                                            max={maxParaEste}
+                                            disabled={bloqueadoCant}
+                                            value={valCant > 0 ? valCant : ''}
+                                            onChange={(e) => {
+                                              const n = parseInt(e.target.value, 10);
+                                              actualizarCantModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
+                                            }}
+                                            placeholder={bloqueadoCant ? 'Lleno (0)' : `Máx ${maxParaEste.toLocaleString('es-PE')}`}
+                                            className="w-28 py-1 px-2 rounded-lg border border-[#4A5568] bg-[#12161F] text-white font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#F2A93B] disabled:opacity-45"
+                                          />
+                                          {restanteCant > 0 && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                actualizarCantModelo(item, mo.modeloIdx, valCant + restanteCant)
+                                              }
+                                              className="py-1 px-2 rounded-lg bg-[#2B6CB0]/30 hover:bg-[#2B6CB0]/50 border border-[#63B3ED]/40 text-[#93C5FD] text-[10px] font-bold cursor-pointer"
+                                              title={`Asignar los ${restanteCant.toLocaleString('es-PE')} u restantes a este modelo`}
+                                            >
+                                              +{restanteCant.toLocaleString('es-PE')}
+                                            </button>
+                                          )}
+                                        </>
+                                      )}
+
+                                      {mermaObjetivo > 0 && (
+                                        <input
+                                          type="number"
+                                          inputMode="numeric"
+                                          min={0}
+                                          max={maxMermaParaEste}
+                                          disabled={restanteMerma === 0 && valMerma === 0}
+                                          value={valMerma > 0 ? valMerma : ''}
+                                          onChange={(e) => {
+                                            const n = parseInt(e.target.value, 10);
+                                            actualizarMermaModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
+                                          }}
+                                          placeholder="Merma"
+                                          title={`Merma para ${mo.nombre} (máx. ${maxMermaParaEste})`}
+                                          className="w-16 py-1 px-1.5 rounded-lg border border-[#E53E3E]/40 bg-[#12161F] text-[#FC8181] font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#E53E3E] disabled:opacity-45"
+                                        />
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Orders without production that have multiple models -> select active model */}
+              {ordenesQueRequierenRevision.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#F6AD55]">
+                    <AlertTriangle size={13} />
+                    <span>Órdenes sin producción todavía: elige qué modelo se está produciendo</span>
+                  </div>
+
+                  {ordenesQueRequierenRevision.map((ord) => {
+                    const estOrd = ordenEstados[ord.key] || { incluir: true, modeloIdx: -1 };
+                    return (
+                      <div
+                        key={ord.key}
+                        className={`rounded-xl border p-2.5 space-y-2 ${
+                          estOrd.incluir && estOrd.modeloIdx < 0
+                            ? 'bg-[#1A202C] border-[#F2A93B]'
+                            : 'bg-[#1A202C] border-[#4A5568]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={estOrd.incluir}
+                              onChange={(e) =>
+                                setOrdenEstados((prev) => ({
+                                  ...prev,
+                                  [ord.key]: { ...estOrd, incluir: e.target.checked },
+                                }))
+                              }
+                              className="accent-[#F2A93B] w-4 h-4"
+                            />
+                            <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white">
+                              {ord.maquinaNombre}
+                            </span>
+                            <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F6AD55]">
+                              OP {ord.opCatalogo || ord.op}
+                            </span>
+                            {ord.yaAsignadaEnTurno && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#2B6CB0]/25 text-[#93C5FD] border border-[#63B3ED]/40 font-semibold">
+                                Ya en Producción
+                              </span>
+                            )}
+                          </label>
+                          {ord.personal && (
+                            <span className="text-[10.5px] text-[#A0AEC0]">{ord.personal}</span>
+                          )}
+                        </div>
+
+                        {estOrd.incluir && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {ord.modelosOpciones.map((mo) => {
+                              const seleccionado = estOrd.modeloIdx === mo.modeloIdx;
+                              return (
+                                <button
+                                  key={mo.modeloIdx}
+                                  type="button"
+                                  onClick={() =>
+                                    setOrdenEstados((prev) => ({
+                                      ...prev,
+                                      [ord.key]: { ...estOrd, modeloIdx: mo.modeloIdx },
+                                    }))
+                                  }
+                                  className={`py-1 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                                    seleccionado
+                                      ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B] font-bold'
+                                      : 'bg-[#12161F] text-[#CBD5E0] border-[#4A5568] hover:border-[#F2A93B]/60'
+                                  }`}
+                                >
+                                  <span>{mo.nombre}</span>
+                                  {mo.cantidadTotal > 0 && (
+                                    <span className="ml-1 text-[10px] opacity-85 font-['IBM_Plex_Mono',monospace]">
+                                      ({mo.cantidadTotal.toLocaleString('es-PE')} u)
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Validation Alert Banner */}
+              {erroresValidacion.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-[#3A2E1B]/80 border border-[#F2A93B]/60 text-[11px] text-[#F6AD55] space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle size={14} />
+                    <span>Completa la selección / cuadre de modelos antes de aplicar:</span>
+                  </div>
+                  <ul className="m-0 pl-4 space-y-0.5">
+                    {erroresValidacion.slice(0, 4).map((e, i) => (
+                      <li key={i}>{e}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 border-t border-[#2D3748] bg-[#232A38] flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="py-2 px-4 rounded-xl border border-[#4A5568] text-[#CBD5E0] hover:text-white text-xs font-semibold cursor-pointer"
-          >
-            Cancelar
-          </button>
-          <button
-            type="button"
-            disabled={!payload}
-            onClick={handleAplicar}
-            className="flex items-center gap-1.5 bg-[#F2A93B] text-[#12161F] py-2 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Check size={14} />
-            <span>Aplicar al Turno</span>
-          </button>
+        <div className="px-4 py-3 border-t border-[#2D3748] bg-[#232A38] flex items-center justify-between gap-2 flex-wrap">
+          <div className="text-[11px] text-[#A0AEC0]">
+            {erroresValidacion.length > 0
+              ? `${erroresValidacion.length} pendiente(s) por cuadrar o seleccionar modelo`
+              : payload
+              ? 'Listo para aplicar sin duplicar lo ya registrado'
+              : ''}
+          </div>
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              onClick={onClose}
+              className="py-2 px-4 rounded-xl border border-[#4A5568] text-[#CBD5E0] hover:text-white text-xs font-semibold cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={!payload || erroresValidacion.length > 0}
+              onClick={handleAplicar}
+              className="flex items-center gap-1.5 bg-[#F2A93B] text-[#12161F] py-2 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Check size={14} />
+              <span>Aplicar al Turno</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

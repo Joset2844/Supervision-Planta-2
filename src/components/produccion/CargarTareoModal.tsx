@@ -575,20 +575,20 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-xs">
-      <div className="bg-[#1A202C] border border-[#2D3748] rounded-2xl w-full max-w-3xl max-h-[93vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-4 bg-black/75 backdrop-blur-xs">
+      <div className="bg-[#1A202C] border border-[#2D3748] rounded-2xl w-full max-w-3xl max-h-[94dvh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#2D3748] bg-[#232A38]">
-          <div className="flex items-center gap-2">
-            <Download size={17} className="text-[#F2A93B]" />
-            <h3 className="m-0 text-sm sm:text-base font-bold text-white uppercase font-['Oswald',sans-serif] tracking-wide">
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[#2D3748] bg-[#232A38] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Download size={17} className="text-[#F2A93B] shrink-0" />
+            <h3 className="m-0 text-sm sm:text-base font-bold text-white uppercase font-['Oswald',sans-serif] tracking-wide leading-tight truncate">
               Cargar y Verificar desde Monitor de Tareo
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-[#A0AEC0] hover:text-white p-1 rounded-lg cursor-pointer"
+            className="text-[#A0AEC0] hover:text-white p-1 rounded-lg cursor-pointer shrink-0"
             aria-label="Cerrar"
           >
             <X size={18} />
@@ -596,7 +596,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
         </div>
 
         {/* Body */}
-        <div className="p-4 overflow-y-auto space-y-3.5 text-xs">
+        <div className="p-2.5 sm:p-4 flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-3 sm:space-y-3.5 text-xs">
           {/* Source Selector Tabs */}
           <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#12161F] rounded-xl border border-[#2D3748]">
             <button
@@ -838,7 +838,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
 
           {/* Verification & Model Splitting Section */}
           {payload && analisis && estadisticasPreview && (
-            <div className="bg-[#232A38] border border-[#F2A93B]/60 rounded-xl p-3 space-y-3">
+            <div className="bg-[#232A38] border border-[#F2A93B]/60 rounded-xl p-2 sm:p-3 space-y-2.5 sm:space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap border-b border-[#2D3748] pb-2">
                 <span className="text-xs font-bold uppercase tracking-wide text-[#F6AD55] font-['Oswald',sans-serif]">
                   Verificación vs Turno Actual en Producción
@@ -1343,7 +1343,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                             )}
 
                             {est.incluir && itemDebeCuadrarModelos(item) && (cantidadObjetivo > 0 || mermaObjetivo > 0) && (
-                              <div className="bg-[#12161F] border border-[#F2A93B]/50 rounded-xl p-2.5 space-y-2">
+                              <div className="bg-[#12161F] border border-[#F2A93B]/50 rounded-xl p-2 sm:p-2.5 space-y-2">
                                 <div className="flex items-center justify-between gap-2 flex-wrap">
                                   <span className="text-[11px] font-bold text-[#F6AD55]">
                                     Cuadrar modelos de OP {item.opCatalogo || item.op} (máx.{' '}
@@ -1352,7 +1352,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                       : `${mermaObjetivo.toLocaleString('es-PE')} merma`}
                                     ):
                                   </span>
-                                  <div className="flex items-center gap-2 font-['IBM_Plex_Mono',monospace] text-[11px]">
+                                  <div className="flex flex-wrap items-center gap-2 font-['IBM_Plex_Mono',monospace] text-[11px]">
                                     {cantidadObjetivo > 0 && (
                                       <>
                                         <span className="text-[#CBD5E0]">
@@ -1392,14 +1392,14 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                     return (
                                       <div
                                         key={mo.modeloIdx}
-                                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2 rounded-lg border ${
+                                        className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 p-2 rounded-lg border ${
                                           valCant > 0 || valMerma > 0
                                             ? 'bg-[#232A38] border-[#F2A93B]/50'
                                             : 'bg-[#1A202C]/70 border-[#2D3748]'
                                         }`}
                                       >
-                                        <div className="min-w-0 flex-1">
-                                          <div className="text-xs font-bold text-white truncate">
+                                        <div className="w-full sm:w-auto sm:flex-1 min-w-0">
+                                          <div className="text-xs font-bold text-white break-words sm:truncate">
                                             {mo.nombre}
                                           </div>
                                           <div className="text-[10px] text-[#A0AEC0] flex flex-wrap gap-2">
@@ -1412,9 +1412,9 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                           </div>
                                         </div>
 
-                                        <div className="flex items-center gap-1.5 shrink-0">
+                                        <div className="w-full sm:w-auto flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:shrink-0">
                                           {cantidadObjetivo > 0 && (
-                                            <>
+                                            <div className="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-[145px]">
                                               <input
                                                 type="number"
                                                 inputMode="numeric"
@@ -1426,8 +1426,9 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                                   const n = parseInt(e.target.value, 10);
                                                   actualizarCantModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
                                                 }}
-                                                placeholder={bloqueadoCant ? 'Lleno (0)' : `Máx ${maxParaEste.toLocaleString('es-PE')}`}
-                                                className="w-28 py-1 px-2 rounded-lg border border-[#4A5568] bg-[#12161F] text-white font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#F2A93B] disabled:opacity-45"
+                                                placeholder={bloqueadoCant ? 'Lleno (0)' : `Cant. (máx ${maxParaEste.toLocaleString('es-PE')})`}
+                                                aria-label={`Cantidad para ${mo.nombre}`}
+                                                className="w-full flex-1 sm:flex-none sm:w-28 min-w-0 min-h-[38px] sm:min-h-0 py-1.5 sm:py-1 px-2.5 sm:px-2 rounded-lg border border-[#4A5568] bg-[#12161F] text-white font-['IBM_Plex_Mono',monospace] text-sm sm:text-xs outline-none focus:border-[#F2A93B] disabled:opacity-45"
                                               />
                                               {restanteCant > 0 && (
                                                 <button
@@ -1435,31 +1436,35 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                                   onClick={() =>
                                                     actualizarCantModelo(item, mo.modeloIdx, valCant + restanteCant)
                                                   }
-                                                  className="py-1 px-2 rounded-lg bg-[#2B6CB0]/30 hover:bg-[#2B6CB0]/50 border border-[#63B3ED]/40 text-[#93C5FD] text-[10px] font-bold cursor-pointer"
+                                                  className="shrink-0 min-h-[38px] sm:min-h-0 py-1.5 sm:py-1 px-2.5 sm:px-2 rounded-lg bg-[#2B6CB0]/30 hover:bg-[#2B6CB0]/50 border border-[#63B3ED]/40 text-[#93C5FD] text-xs sm:text-[10px] font-bold cursor-pointer"
                                                   title={`Asignar los ${restanteCant.toLocaleString('es-PE')} u restantes a este modelo`}
                                                 >
                                                   +{restanteCant.toLocaleString('es-PE')}
                                                 </button>
                                               )}
-                                            </>
+                                            </div>
                                           )}
 
                                           {mermaObjetivo > 0 && (
-                                            <input
-                                              type="number"
-                                              inputMode="numeric"
-                                              min={0}
-                                              max={maxMermaParaEste}
-                                              disabled={restanteMerma === 0 && valMerma === 0}
-                                              value={valMerma > 0 ? valMerma : ''}
-                                              onChange={(e) => {
-                                                const n = parseInt(e.target.value, 10);
-                                                actualizarMermaModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
-                                              }}
-                                              placeholder="Merma"
-                                              title={`Merma para ${mo.nombre} (máx. ${maxMermaParaEste})`}
-                                              className="w-16 py-1 px-1.5 rounded-lg border border-[#E53E3E]/40 bg-[#12161F] text-[#FC8181] font-['IBM_Plex_Mono',monospace] text-xs outline-none focus:border-[#E53E3E] disabled:opacity-45"
-                                            />
+                                            <div className="flex items-center gap-1 shrink-0">
+                                              <span className="sm:hidden text-[10px] text-[#FC8181] font-semibold">Merma:</span>
+                                              <input
+                                                type="number"
+                                                inputMode="numeric"
+                                                min={0}
+                                                max={maxMermaParaEste}
+                                                disabled={restanteMerma === 0 && valMerma === 0}
+                                                value={valMerma > 0 ? valMerma : ''}
+                                                onChange={(e) => {
+                                                  const n = parseInt(e.target.value, 10);
+                                                  actualizarMermaModelo(item, mo.modeloIdx, isNaN(n) ? 0 : n);
+                                                }}
+                                                placeholder="Merma"
+                                                aria-label={`Merma para ${mo.nombre}`}
+                                                title={`Merma para ${mo.nombre} (máx. ${maxMermaParaEste})`}
+                                                className="w-24 sm:w-16 min-h-[38px] sm:min-h-0 py-1.5 sm:py-1 px-2 sm:px-1.5 rounded-lg border border-[#E53E3E]/40 bg-[#12161F] text-[#FC8181] font-['IBM_Plex_Mono',monospace] text-sm sm:text-xs outline-none focus:border-[#E53E3E] disabled:opacity-45"
+                                              />
+                                            </div>
                                           )}
                                         </div>
                                       </div>
@@ -1577,7 +1582,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                             [ord.key]: { ...estOrd, modeloIdx: mo.modeloIdx },
                                           }))
                                         }
-                                        className={`py-1 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                                        className={`text-left whitespace-normal break-words py-1.5 sm:py-1 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
                                           seleccionado
                                             ? 'bg-[#F2A93B] text-[#12161F] border-[#F2A93B] font-bold'
                                             : 'bg-[#1A202C] text-[#CBD5E0] border-[#4A5568] hover:border-[#F2A93B]/60'
@@ -1651,7 +1656,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3 border-t border-[#2D3748] bg-[#232A38] flex items-center justify-between gap-2 flex-wrap">
+        <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-t border-[#2D3748] bg-[#232A38] shrink-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div className="text-[11px] text-[#A0AEC0]">
             {erroresValidacion.length > 0
               ? `${erroresValidacion.length} pendiente(s) por cuadrar o seleccionar modelo`
@@ -1659,7 +1664,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
               ? 'Listo para aplicar sin duplicar lo ya registrado'
               : ''}
           </div>
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center justify-end gap-2 sm:ml-auto w-full sm:w-auto">
             <button
               type="button"
               onClick={onClose}
@@ -1671,7 +1676,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
               type="button"
               disabled={!payload || erroresValidacion.length > 0}
               onClick={handleAplicar}
-              className="flex items-center gap-1.5 bg-[#F2A93B] text-[#12161F] py-2 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed"
+              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 bg-[#F2A93B] text-[#12161F] py-2 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Check size={14} />
               <span>Aplicar al Turno</span>

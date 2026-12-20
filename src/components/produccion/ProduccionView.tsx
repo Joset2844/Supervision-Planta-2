@@ -32,6 +32,7 @@ import {
   etiquetaPliego,
   generarFilasTurno,
   exportarTurnoExcel,
+  imprimirTurnoFormatoExcel,
   exportarMigracion,
   exportarActivacionExcel,
   imprimirActivacion,
@@ -542,6 +543,24 @@ export const ProduccionView: React.FC = () => {
     showToast('ok', 'Excel exportado');
   };
 
+  // Printable PDF report matching Historial's Imprimir button
+  const handleImprimirTurno = () => {
+    const filas = generarFilasTurno(maquinas, turno, catalogo);
+    if (filas.length === 0) {
+      showToast('error', 'No hay máquinas activas para imprimir');
+      return;
+    }
+    const fechaTxt = formatearFechaTurno(metaTurno.fecha);
+    const tipoLabel = metaTurno.tipo === 'noche' ? 'NOCHE' : 'DÍA';
+    const titulo = `PRODUCCIÓN TURNO ${tipoLabel} ${fechaTxt}`;
+    const subtitulo = `${fechaTxt} · Turno ${metaTurno.tipo === 'noche' ? 'Noche' : 'Día'}${
+      session?.usuario ? ` · ${session.usuario}` : ''
+    }`;
+    const nombreBase = `turno_${metaTurno.fecha || 'sin-fecha'}_${metaTurno.tipo || 'dia'}`;
+    const archivo = imprimirTurnoFormatoExcel(filas, titulo, subtitulo, maquinas, nombreBase);
+    showToast('ok', `PDF generado: ${archivo}`);
+  };
+
   // Export Migracion
   const handleExportarMigracion = () => {
     try {
@@ -793,10 +812,19 @@ export const ProduccionView: React.FC = () => {
           <button
             type="button"
             onClick={handleExportarExcelTurno}
-            className="flex items-center gap-1 bg-[#232A38] border border-[#4A5568] text-[#CBD5E0] hover:text-white py-1.5 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 hover:border-[#F2A93B]/60 transition-colors"
+            className="flex items-center gap-1 bg-[#232A38] border border-[#4A5568] text-[#CBD5E0] hover:text-white py-1.5 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 hover:border-[#F2A93B]/60 transition-colors cursor-pointer"
           >
             <Download size={12} />
             <span>Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleImprimirTurno}
+            className="flex items-center gap-1 bg-[#232A38] border border-[#93C5FD]/40 text-[#93C5FD] hover:bg-[#232A38]/60 hover:text-white py-1.5 px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            title="Generar PDF imprimible en formato Excel del turno actual"
+          >
+            <Printer size={12} />
+            <span>Imprimir</span>
           </button>
           <button
             type="button"
@@ -1047,6 +1075,25 @@ export const ProduccionView: React.FC = () => {
                           className="bg-[#1F7A45] text-white py-0.5 px-2 rounded text-[11px] font-bold cursor-pointer"
                         >
                           Excel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (h.filas && h.filas.length) {
+                              const fechaMostrar = h.fechaTurno ? formatearFechaTurno(h.fechaTurno) : fTxt;
+                              const tipoLbl = h.tipoTurno === 'noche' ? 'NOCHE' : 'DÍA';
+                              const tituloPdf = h.fechaTurno
+                                ? `PRODUCCIÓN TURNO ${tipoLbl} ${fechaMostrar}`
+                                : `PRODUCCIÓN TURNO ${fTxt}`;
+                              const subtituloPdf = `${fechaMostrar}${h.tipoTurno ? ` · Turno ${h.tipoTurno === 'noche' ? 'Noche' : 'Día'}` : ''} · Guardado local`;
+                              const archivo = imprimirTurnoFormatoExcel(h.filas, tituloPdf, subtituloPdf, maquinas, nombreExport);
+                              showToast('ok', `PDF generado: ${archivo}`);
+                            }
+                          }}
+                          className="bg-[#232A38] text-[#93C5FD] border border-[#93C5FD]/40 py-0.5 px-2 rounded text-[11px] font-bold cursor-pointer"
+                          title="Generar PDF imprimible de este turno guardado"
+                        >
+                          Imprimir
                         </button>
                         <button
                           type="button"

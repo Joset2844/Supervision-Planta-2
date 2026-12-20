@@ -538,7 +538,7 @@ export const ProduccionView: React.FC = () => {
     const tipoTxt = metaTurno.tipo ? `TURNO ${etiquetaTurno(metaTurno.tipo).toUpperCase()} ` : '';
     const titulo = `PRODUCCION ${tipoTxt}${fechaTxt}`.trim();
     const nombreBase = `turno_${metaTurno.fecha || 'sin-fecha'}_${metaTurno.tipo || 'sin-turno'}`;
-    exportarTurnoExcel(filas, titulo, nombreBase);
+    exportarTurnoExcel(filas, titulo, nombreBase, metaTurno.fecha, metaTurno.tipo);
     showToast('ok', 'Excel exportado');
   };
 
@@ -1041,7 +1041,7 @@ export const ProduccionView: React.FC = () => {
                           type="button"
                           onClick={() => {
                             if (h.filas && h.filas.length) {
-                              exportarTurnoExcel(h.filas, tituloExport, nombreExport);
+                              exportarTurnoExcel(h.filas, tituloExport, nombreExport, h.fechaTurno || h.fecha, h.tipoTurno);
                             }
                           }}
                           className="bg-[#1F7A45] text-white py-0.5 px-2 rounded text-[11px] font-bold cursor-pointer"

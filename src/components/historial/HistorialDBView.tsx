@@ -34,6 +34,7 @@ import {
 } from '../../services/supabase';
 import {
   exportarTurnoExcel,
+  exportarVariosTurnosExcel,
   exportarMigracion,
   buscarEnCatalogo,
   resolverModelo,
@@ -395,6 +396,30 @@ export const HistorialDBView: React.FC = () => {
   const turnosSeleccionadosLista = useMemo(() => {
     return turnos.filter((t) => turnosSeleccionadosKeys.has(`${t.fecha}-${t.tipo}`));
   }, [turnos, turnosSeleccionadosKeys]);
+
+  const [exportandoMultiExcel, setExportandoMultiExcel] = useState(false);
+  const handleExportarVariosExcel = async () => {
+    if (turnosSeleccionadosLista.length === 0) {
+      showToast('error', 'Selecciona al menos un turno para exportar');
+      return;
+    }
+    setExportandoMultiExcel(true);
+    try {
+      await exportarVariosTurnosExcel(
+        turnosSeleccionadosLista.map((rec) => ({
+          fecha: rec.fecha,
+          tipo: rec.tipo,
+          filas: rec.filas || [],
+          titulo: `PRODUCCION TURNO ${rec.tipo === 'noche' ? 'NOCHE' : 'DIA'} ${fechaCorta(rec.fecha)}`,
+        }))
+      );
+      showToast('ok', `Excel exportado con ${turnosSeleccionadosLista.length} hoja(s)`);
+    } catch (err: any) {
+      showToast('error', err?.message || 'Error al exportar varios turnos');
+    } finally {
+      setExportandoMultiExcel(false);
+    }
+  };
 
   const ejecutarEliminarTurnosMasivo = async () => {
     if (!esAdmin || !modalEliminarTurnosMasivo || modalEliminarTurnosMasivo.length === 0) return;
@@ -1015,7 +1040,9 @@ export const HistorialDBView: React.FC = () => {
                         exportarTurnoExcel(
                           it.filas,
                           `PRODUCCION ${it.etiqueta} ${fechaCorta(versionesTurnoActual.fecha)}`,
-                          `version_${versionesTurnoActual.fecha}_${versionesTurnoActual.tipo}`
+                          `version_${versionesTurnoActual.fecha}_${versionesTurnoActual.tipo}`,
+                          versionesTurnoActual.fecha,
+                          versionesTurnoActual.tipo
                         );
                       }}
                       className="bg-[#38A169] text-white py-2 px-3 rounded-xl text-xs font-bold cursor-pointer min-h-[38px]"
@@ -1503,6 +1530,26 @@ export const HistorialDBView: React.FC = () => {
             </button>
           )}
 
+          <button
+            type="button"
+            onClick={() => {
+              setModoSeleccionTurnos((prev) => {
+                const next = !prev;
+                if (!next) setTurnosSeleccionadosKeys(new Set());
+                return next;
+              });
+            }}
+            className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer active:scale-95 min-h-[42px] flex items-center justify-center gap-1.5 border ${
+              modoSeleccionTurnos
+                ? 'bg-[#38A169]/20 text-[#68D391] border-[#38A169]/60'
+                : 'bg-[#232A38] text-[#CBD5E0] border-[#4A5568] hover:text-white'
+            }`}
+            title="Seleccionar varios turnos para exportarlos juntos en un Excel (o eliminar en lote si eres Admin)"
+          >
+            <CheckSquare size={15} />
+            <span>{modoSeleccionTurnos ? 'Cancelar Selección' : 'Seleccionar Turnos'}</span>
+          </button>
+
           {esAdmin && (
             <>
               <button
@@ -1517,26 +1564,6 @@ export const HistorialDBView: React.FC = () => {
               >
                 <ListChecks size={16} />
                 <span>Revisión / Edición Masiva</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setModoSeleccionTurnos((prev) => {
-                    const next = !prev;
-                    if (!next) setTurnosSeleccionadosKeys(new Set());
-                    return next;
-                  });
-                }}
-                className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold cursor-pointer active:scale-95 min-h-[42px] flex items-center justify-center gap-1.5 border ${
-                  modoSeleccionTurnos
-                    ? 'bg-[#E53E3E]/20 text-[#FC8181] border-[#E53E3E]/60'
-                    : 'bg-[#232A38] text-[#CBD5E0] border-[#4A5568] hover:text-white'
-                }`}
-                title="Seleccionar varios turnos completos para eliminarlos en lote"
-              >
-                <CheckSquare size={15} />
-                <span>{modoSeleccionTurnos ? 'Cancelar Selección' : 'Seleccionar Turnos'}</span>
               </button>
 
               <button
@@ -1571,9 +1598,9 @@ export const HistorialDBView: React.FC = () => {
         </p>
       </div>
 
-      {/* Admin Bulk Shift Selection Bar */}
-      {esAdmin && modoSeleccionTurnos && turnos.length > 0 && (
-        <div className="bg-[#182335] border border-[#E53E3E]/60 rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2.5 shadow-md">
+      {/* Bulk Shift Selection Bar (Multi-sheet Excel for all users, Delete for Admin only) */}
+      {modoSeleccionTurnos && turnos.length > 0 && (
+        <div className="bg-[#182335] border border-[#38A169]/60 rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2.5 shadow-md">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white bg-[#232A38] px-2.5 py-1 rounded-lg border border-[#4A5568]">
               {turnosSeleccionadosLista.length} de {turnos.length} turno(s) seleccionado(s)
@@ -1596,15 +1623,30 @@ export const HistorialDBView: React.FC = () => {
             )}
           </div>
 
-          <button
-            type="button"
-            disabled={turnosSeleccionadosLista.length === 0}
-            onClick={() => setModalEliminarTurnosMasivo(turnosSeleccionadosLista)}
-            className="bg-[#E53E3E] hover:bg-[#c53030] text-white py-2 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer flex items-center gap-1.5 shadow-md disabled:opacity-40"
-          >
-            <Trash2 size={14} />
-            <span>Eliminar Turnos ({turnosSeleccionadosLista.length})</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={turnosSeleccionadosLista.length === 0 || exportandoMultiExcel}
+              onClick={handleExportarVariosExcel}
+              className="bg-[#1F7A45] hover:bg-[#38A169] text-white py-2 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer flex items-center gap-1.5 shadow-md disabled:opacity-40"
+              title="Descargar un solo archivo Excel con una hoja por cada turno seleccionado"
+            >
+              <FileSpreadsheet size={14} />
+              <span>{exportandoMultiExcel ? 'Generando...' : `Exportar Excel (${turnosSeleccionadosLista.length})`}</span>
+            </button>
+
+            {esAdmin && (
+              <button
+                type="button"
+                disabled={turnosSeleccionadosLista.length === 0}
+                onClick={() => setModalEliminarTurnosMasivo(turnosSeleccionadosLista)}
+                className="bg-[#E53E3E] hover:bg-[#c53030] text-white py-2 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer flex items-center gap-1.5 shadow-md disabled:opacity-40"
+              >
+                <Trash2 size={14} />
+                <span>Eliminar Turnos ({turnosSeleccionadosLista.length})</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1635,14 +1677,14 @@ export const HistorialDBView: React.FC = () => {
             const autor = rec.created_by_email ? rec.created_by_email.split('@')[0] : 'desconocido';
             const itemKey = `${rec.fecha}-${rec.tipo}`;
             const estaExpandido = turnoExpandidoKey === itemKey;
-            const estaSeleccionado = esAdmin && modoSeleccionTurnos && turnosSeleccionadosKeys.has(itemKey);
+            const estaSeleccionado = modoSeleccionTurnos && turnosSeleccionadosKeys.has(itemKey);
 
             return (
               <div
                 key={itemKey}
                 className={`border rounded-xl transition-all shadow-sm overflow-hidden ${
                   estaSeleccionado
-                    ? 'bg-[#2A181D] border-[#E53E3E] ring-1 ring-[#E53E3E]/40'
+                    ? 'bg-[#182B24] border-[#38A169] ring-1 ring-[#38A169]/40'
                     : estaExpandido
                     ? 'bg-[#182335] border-[#F2A93B]/70 shadow-[#F2A93B]/5 ring-1 ring-[#F2A93B]/20'
                     : 'bg-[#1A202C] border-[#2D3748] hover:border-[#4A5568]'
@@ -1651,7 +1693,7 @@ export const HistorialDBView: React.FC = () => {
                 {/* Header row: Clickable to expand/collapse (or toggle selection in bulk mode) */}
                 <div
                   onClick={() => {
-                    if (esAdmin && modoSeleccionTurnos) {
+                    if (modoSeleccionTurnos) {
                       toggleTurnoSeleccionado(itemKey);
                     } else {
                       setTurnoExpandidoKey((prev) => (prev === itemKey ? null : itemKey));
@@ -1660,13 +1702,13 @@ export const HistorialDBView: React.FC = () => {
                   className="p-2.5 sm:p-3 flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-[#232A38]/50 transition-colors"
                 >
                   <div className="flex items-center gap-2 flex-wrap min-w-0">
-                    {esAdmin && modoSeleccionTurnos && (
+                    {modoSeleccionTurnos && (
                       <input
                         type="checkbox"
                         checked={estaSeleccionado}
                         onChange={() => toggleTurnoSeleccionado(itemKey)}
                         onClick={(e) => e.stopPropagation()}
-                        className="w-4 h-4 accent-[#E53E3E] cursor-pointer shrink-0"
+                        className="w-4 h-4 accent-[#38A169] cursor-pointer shrink-0"
                       />
                     )}
                     <span className="font-['IBM_Plex_Mono',monospace] font-bold text-white text-xs sm:text-sm">
@@ -1767,7 +1809,9 @@ export const HistorialDBView: React.FC = () => {
                         exportarTurnoExcel(
                           filas,
                           `PRODUCCION TURNO ${rec.tipo === 'noche' ? 'NOCHE' : 'DIA'} ${fechaCorta(rec.fecha)}`,
-                          `turno_${rec.fecha}_${rec.tipo}`
+                          `turno_${rec.fecha}_${rec.tipo}`,
+                          rec.fecha,
+                          rec.tipo
                         );
                       }}
                       className="flex-1 sm:flex-initial bg-[#232A38] text-[#38A169] border border-[#38A169]/40 hover:bg-[#1F7A45]/30 py-1.5 px-2.5 rounded-lg text-xs font-semibold cursor-pointer active:scale-95"

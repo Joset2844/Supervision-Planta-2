@@ -156,7 +156,7 @@ export const ResumenView: React.FC = () => {
     const tipoTxt = metaTurno.tipo ? `TURNO ${etiquetaTurno(metaTurno.tipo).toUpperCase()} ` : '';
     const titulo = `PRODUCCION ${tipoTxt}${fTxt}`.trim();
     const nombreBase = `turno_${metaTurno.fecha || 'sin-fecha'}_${metaTurno.tipo || 'sin-turno'}`;
-    exportarTurnoExcel(filas, titulo, nombreBase);
+    exportarTurnoExcel(filas, titulo, nombreBase, metaTurno.fecha, metaTurno.tipo);
     showToast('ok', 'Excel formateado exportado');
   };
 

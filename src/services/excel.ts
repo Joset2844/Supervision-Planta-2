@@ -1575,125 +1575,251 @@ export function generarFilasTurno(maquinas: Maquina[], turno: TurnoMaquina[], ca
 const EXCELJS_BORDE_FINO = { style: 'thin' as const, color: { argb: 'FFB7B7B7' } };
 const EXCELJS_BORDES = { top: EXCELJS_BORDE_FINO, bottom: EXCELJS_BORDE_FINO, left: EXCELJS_BORDE_FINO, right: EXCELJS_BORDE_FINO };
 
-export async function exportarTurnoExcel(filas: FilaTurnoExcel[], titulo: string, nombreBase: string) {
-  try {
-    const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet('Turno');
-    ws.columns = [{ width: 18 }, { width: 15 }, { width: 13 }, { width: 14 }, { width: 42 }, { width: 17 }, { width: 10 }, { width: 32 }];
+function formatearFechaHojaDDMMAAAA(fechaIso?: string, titulo?: string, nombreBase?: string): string {
+  const isoMatch = String(fechaIso || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
 
-    ws.mergeCells(1, 1, 1, 8);
-    const rTitulo = ws.getRow(1);
-    rTitulo.height = 22;
-    rTitulo.getCell(1).value = titulo;
-    rTitulo.getCell(1).font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
-    rTitulo.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF12161F' } };
-    rTitulo.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+  const dmyMatch = String(fechaIso || '').trim().match(/^(\d{2})[\/\-](\d{2})[\/\-](\d{4})/);
+  if (dmyMatch) return `${dmyMatch[1]}-${dmyMatch[2]}-${dmyMatch[3]}`;
 
-    let fila = 2;
-    AREAS_ORDEN.forEach((areaDef) => {
-      const filasDeArea = filas.filter((f) => (f.area || '') === areaDef.key);
-      if (filasDeArea.length === 0) return;
+  const baseIso = String(nombreBase || '').match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (baseIso) return `${baseIso[3]}-${baseIso[2]}-${baseIso[1]}`;
 
-      ws.mergeCells(fila, 1, fila, 8);
-      const rArea = ws.getRow(fila);
-      rArea.getCell(1).value = areaDef.label;
-      rArea.getCell(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      rArea.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD97706' } };
-      fila++;
+  const titleDmy = String(titulo || '').match(/(\d{2})[\/\-](\d{2})[\/\-](\d{4})/);
+  if (titleDmy) return `${titleDmy[1]}-${titleDmy[2]}-${titleDmy[3]}`;
 
-      const headers = ['MAQUINA', 'CODIGO MAQUINA', "OP'S", 'SAP', 'PRODUCTO', 'TOTAL PRODUCCION', 'MERMA', 'OBSERVACIONES'];
-      const rHead = ws.getRow(fila);
-      headers.forEach((h, i) => {
-        const c = rHead.getCell(i + 1);
-        c.value = h;
-        c.font = { bold: true, color: { argb: 'FF333333' } };
-        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } };
-        c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+  const hoy = new Date();
+  const dd = String(hoy.getDate()).padStart(2, '0');
+  const mm = String(hoy.getMonth() + 1).padStart(2, '0');
+  const yyyy = hoy.getFullYear();
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+export function nombreHojaTurno(fechaIso?: string, tipo?: string, titulo?: string, nombreBase?: string): string {
+  const fuenteTipo = String(tipo || '').trim().toLowerCase() ||
+    (String(titulo || '').toLowerCase().includes('noche') || String(nombreBase || '').toLowerCase().includes('noche') ? 'noche' : 'dia');
+  const turnoLabel = fuenteTipo.includes('noche') ? 'NOCHE' : 'DIA';
+  const fechaDDMMAAAA = formatearFechaHojaDDMMAAAA(fechaIso, titulo, nombreBase);
+  const limpio = `TURNO ${turnoLabel} ${fechaDDMMAAAA}`.replace(/[\\/?*[\]:]/g, ' ').trim();
+  return limpio.slice(0, 31);
+}
+
+function nombreHojaUnico(base: string, usados: Set<string>): string {
+  const limpio = base.replace(/[\\/?*[\]:]/g, ' ').trim().slice(0, 31) || 'TURNO';
+  if (!usados.has(limpio.toLowerCase())) {
+    usados.add(limpio.toLowerCase());
+    return limpio;
+  }
+  let n = 2;
+  while (n < 999) {
+    const sufijo = ` (${n})`;
+    const candidato = `${limpio.slice(0, 31 - sufijo.length)}${sufijo}`;
+    if (!usados.has(candidato.toLowerCase())) {
+      usados.add(candidato.toLowerCase());
+      return candidato;
+    }
+    n++;
+  }
+  const fallback = `${limpio.slice(0, 25)}_${Date.now() % 10000}`;
+  usados.add(fallback.toLowerCase());
+  return fallback;
+}
+
+function agregarHojaTurnoExcelJS(wb: ExcelJS.Workbook, nombreHoja: string, filas: FilaTurnoExcel[], titulo: string) {
+  const ws = wb.addWorksheet(nombreHoja);
+  ws.columns = [{ width: 18 }, { width: 15 }, { width: 13 }, { width: 14 }, { width: 42 }, { width: 17 }, { width: 10 }, { width: 32 }];
+
+  ws.mergeCells(1, 1, 1, 8);
+  const rTitulo = ws.getRow(1);
+  rTitulo.height = 22;
+  rTitulo.getCell(1).value = titulo;
+  rTitulo.getCell(1).font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
+  rTitulo.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF12161F' } };
+  rTitulo.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+
+  let fila = 2;
+  AREAS_ORDEN.forEach((areaDef) => {
+    const filasDeArea = filas.filter((f) => (f.area || '') === areaDef.key);
+    if (filasDeArea.length === 0) return;
+
+    ws.mergeCells(fila, 1, fila, 8);
+    const rArea = ws.getRow(fila);
+    rArea.getCell(1).value = areaDef.label;
+    rArea.getCell(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    rArea.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD97706' } };
+    fila++;
+
+    const headers = ['MAQUINA', 'CODIGO MAQUINA', "OP'S", 'SAP', 'PRODUCTO', 'TOTAL PRODUCCION', 'MERMA', 'OBSERVACIONES'];
+    const rHead = ws.getRow(fila);
+    headers.forEach((h, i) => {
+      const c = rHead.getCell(i + 1);
+      c.value = h;
+      c.font = { bold: true, color: { argb: 'FF333333' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } };
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      c.border = EXCELJS_BORDES;
+    });
+    fila++;
+
+    let totalArea = 0;
+    let mermaArea = 0;
+    let maquinaAnterior: string | null = null;
+    let inicioRun = fila;
+
+    filasDeArea.forEach((f, idx) => {
+      totalArea += f.total || 0;
+      mermaArea += f.merma || 0;
+      const r = ws.getRow(fila);
+      const vals = [f.maquina, f.codigoMaquina || '', f.op, f.sap || '', f.producto, f.total || 0, f.merma || 0, f.observaciones || ''];
+      vals.forEach((v, i) => {
+        const c = r.getCell(i + 1);
+        c.value = v;
         c.border = EXCELJS_BORDES;
-      });
-      fila++;
-
-      let totalArea = 0;
-      let mermaArea = 0;
-      let maquinaAnterior: string | null = null;
-      let inicioRun = fila;
-
-      filasDeArea.forEach((f, idx) => {
-        totalArea += f.total || 0;
-        mermaArea += f.merma || 0;
-        const r = ws.getRow(fila);
-        const vals = [f.maquina, f.codigoMaquina || '', f.op, f.sap || '', f.producto, f.total || 0, f.merma || 0, f.observaciones || ''];
-        vals.forEach((v, i) => {
-          const c = r.getCell(i + 1);
-          c.value = v;
-          c.border = EXCELJS_BORDES;
-          c.alignment = { vertical: 'middle', wrapText: true };
-          if (i === 5) c.alignment = { horizontal: 'right', vertical: 'middle' };
-          if (i === 6) {
-            c.alignment = { horizontal: 'right', vertical: 'middle' };
-            c.font = { color: { argb: 'FFC0392B' } };
-          }
-        });
-        if (f.maquina !== maquinaAnterior) {
-          if (maquinaAnterior !== null && fila - inicioRun > 1) {
-            ws.mergeCells(inicioRun, 1, fila - 1, 1);
-            ws.mergeCells(inicioRun, 2, fila - 1, 2);
-          }
-          inicioRun = fila;
-          maquinaAnterior = f.maquina;
+        c.alignment = { vertical: 'middle', wrapText: true };
+        if (i === 5) c.alignment = { horizontal: 'right', vertical: 'middle' };
+        if (i === 6) {
+          c.alignment = { horizontal: 'right', vertical: 'middle' };
+          c.font = { color: { argb: 'FFC0392B' } };
         }
-        fila++;
-        if (idx === filasDeArea.length - 1 && fila - inicioRun > 1) {
+      });
+      if (f.maquina !== maquinaAnterior) {
+        if (maquinaAnterior !== null && fila - inicioRun > 1) {
           ws.mergeCells(inicioRun, 1, fila - 1, 1);
           ws.mergeCells(inicioRun, 2, fila - 1, 2);
         }
-      });
-
-      ws.mergeCells(fila, 1, fila, 5);
-      const rTot = ws.getRow(fila);
-      rTot.getCell(1).value = 'TOTAL';
-      for (let i = 1; i <= 8; i++) {
-        rTot.getCell(i).font = { bold: true };
-        rTot.getCell(i).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDEBD0' } };
-        rTot.getCell(i).border = EXCELJS_BORDES;
+        inicioRun = fila;
+        maquinaAnterior = f.maquina;
       }
-      rTot.getCell(6).value = totalArea;
-      rTot.getCell(6).alignment = { horizontal: 'right' };
-      rTot.getCell(7).value = mermaArea;
-      rTot.getCell(7).alignment = { horizontal: 'right' };
-      rTot.getCell(7).font = { bold: true, color: { argb: 'FFC0392B' } };
       fila++;
+      if (idx === filasDeArea.length - 1 && fila - inicioRun > 1) {
+        ws.mergeCells(inicioRun, 1, fila - 1, 1);
+        ws.mergeCells(inicioRun, 2, fila - 1, 2);
+      }
     });
 
-    ws.views = [{ state: 'frozen', ySplit: 1 }];
+    ws.mergeCells(fila, 1, fila, 5);
+    const rTot = ws.getRow(fila);
+    rTot.getCell(1).value = 'TOTAL';
+    for (let i = 1; i <= 8; i++) {
+      rTot.getCell(i).font = { bold: true };
+      rTot.getCell(i).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDEBD0' } };
+      rTot.getCell(i).border = EXCELJS_BORDES;
+    }
+    rTot.getCell(6).value = totalArea;
+    rTot.getCell(6).alignment = { horizontal: 'right' };
+    rTot.getCell(7).value = mermaArea;
+    rTot.getCell(7).alignment = { horizontal: 'right' };
+    rTot.getCell(7).font = { bold: true, color: { argb: 'FFC0392B' } };
+    fila++;
+  });
+
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+}
+
+function agregarHojaTurnoSheetJS(wb: XLSX.WorkBook, nombreHoja: string, filas: FilaTurnoExcel[], titulo: string) {
+  const aoa: any[][] = [[titulo], []];
+  AREAS_ORDEN.forEach((areaDef) => {
+    const filasDeArea = filas.filter((f) => (f.area || '') === areaDef.key);
+    if (filasDeArea.length === 0) return;
+    aoa.push([areaDef.label]);
+    aoa.push(['MAQUINA', 'CODIGO MAQUINA', "OP'S", 'SAP', 'PRODUCTO', 'TOTAL PRODUCCION', 'MERMA', 'OBSERVACIONES']);
+    let totalArea = 0;
+    let mermaArea = 0;
+    filasDeArea.forEach((f) => {
+      totalArea += f.total || 0;
+      mermaArea += f.merma || 0;
+      aoa.push([f.maquina, f.codigoMaquina || '', f.op, f.sap || '', f.producto, f.total || 0, f.merma || 0, f.observaciones || '']);
+    });
+    aoa.push(['TOTAL', '', '', '', '', totalArea, mermaArea, '']);
+    aoa.push([]);
+  });
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{ wch: 18 }, { wch: 15 }, { wch: 13 }, { wch: 14 }, { wch: 42 }, { wch: 17 }, { wch: 10 }, { wch: 32 }];
+  XLSX.utils.book_append_sheet(wb, ws, nombreHoja);
+}
+
+export async function exportarTurnoExcel(
+  filas: FilaTurnoExcel[],
+  titulo: string,
+  nombreBase: string,
+  fechaIso?: string,
+  tipo?: string
+) {
+  const nombreHoja = nombreHojaTurno(fechaIso, tipo, titulo, nombreBase);
+  try {
+    const wb = new ExcelJS.Workbook();
+    agregarHojaTurnoExcelJS(wb, nombreHoja, filas, titulo);
     const buffer = await wb.xlsx.writeBuffer();
     const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     descargarBlob(blob, `${nombreBase}.xlsx`);
   } catch (err) {
     // Fallback to SheetJS
-    const aoa: any[][] = [[titulo], []];
-    AREAS_ORDEN.forEach((areaDef) => {
-      const filasDeArea = filas.filter((f) => (f.area || '') === areaDef.key);
-      if (filasDeArea.length === 0) return;
-      aoa.push([areaDef.label]);
-      aoa.push(['MAQUINA', 'CODIGO MAQUINA', "OP'S", 'SAP', 'PRODUCTO', 'TOTAL PRODUCCION', 'MERMA', 'OBSERVACIONES']);
-      let totalArea = 0;
-      let mermaArea = 0;
-      filasDeArea.forEach((f) => {
-        totalArea += f.total || 0;
-        mermaArea += f.merma || 0;
-        aoa.push([f.maquina, f.codigoMaquina || '', f.op, f.sap || '', f.producto, f.total || 0, f.merma || 0, f.observaciones || '']);
-      });
-      aoa.push(['TOTAL', '', '', '', '', totalArea, mermaArea, '']);
-      aoa.push([]);
-    });
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws['!cols'] = [{ wch: 18 }, { wch: 15 }, { wch: 13 }, { wch: 14 }, { wch: 42 }, { wch: 17 }, { wch: 10 }, { wch: 32 }];
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Turno');
+    agregarHojaTurnoSheetJS(wb, nombreHoja, filas, titulo);
     const wbArray = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     const blob = new Blob([wbArray], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     descargarBlob(blob, `${nombreBase}.xlsx`);
+  }
+}
+
+export interface TurnoParaExcelMulti {
+  fecha: string;
+  tipo: string;
+  filas: FilaTurnoExcel[];
+  titulo?: string;
+}
+
+export async function exportarVariosTurnosExcel(turnos: TurnoParaExcelMulti[], nombreBase?: string) {
+  if (!turnos || turnos.length === 0) {
+    throw new Error('Selecciona al menos un turno para exportar');
+  }
+
+  const ordenados = [...turnos].sort((a, b) => {
+    const cmpFecha = String(a.fecha || '').localeCompare(String(b.fecha || ''));
+    if (cmpFecha !== 0) return cmpFecha;
+    const rank = (t: string) => (String(t || '').toLowerCase().includes('noche') ? 1 : 0);
+    return rank(a.tipo) - rank(b.tipo);
+  });
+
+  const primeraFecha = ordenados[0]?.fecha || '';
+  const ultimaFecha = ordenados[ordenados.length - 1]?.fecha || '';
+  const nombreArchivo =
+    nombreBase ||
+    (primeraFecha && ultimaFecha && primeraFecha !== ultimaFecha
+      ? `turnos_${primeraFecha}_al_${ultimaFecha}`
+      : primeraFecha
+      ? `turnos_${primeraFecha}`
+      : `turnos_${ordenados.length}_hojas`);
+
+  try {
+    const wb = new ExcelJS.Workbook();
+    const usados = new Set<string>();
+    ordenados.forEach((t) => {
+      const hojaBase = nombreHojaTurno(t.fecha, t.tipo, t.titulo);
+      const nombreHoja = nombreHojaUnico(hojaBase, usados);
+      const fechaSlash = formatearFechaHojaDDMMAAAA(t.fecha, t.titulo).replace(/-/g, '/');
+      const tipoLabel = String(t.tipo || '').toLowerCase().includes('noche') ? 'NOCHE' : 'DIA';
+      const titulo = t.titulo || `PRODUCCION TURNO ${tipoLabel} ${fechaSlash}`;
+      agregarHojaTurnoExcelJS(wb, nombreHoja, t.filas || [], titulo);
+    });
+    const buffer = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    descargarBlob(blob, `${nombreArchivo}.xlsx`);
+  } catch (err) {
+    // Fallback to SheetJS
+    const wb = XLSX.utils.book_new();
+    const usados = new Set<string>();
+    ordenados.forEach((t) => {
+      const hojaBase = nombreHojaTurno(t.fecha, t.tipo, t.titulo);
+      const nombreHoja = nombreHojaUnico(hojaBase, usados);
+      const fechaSlash = formatearFechaHojaDDMMAAAA(t.fecha, t.titulo).replace(/-/g, '/');
+      const tipoLabel = String(t.tipo || '').toLowerCase().includes('noche') ? 'NOCHE' : 'DIA';
+      const titulo = t.titulo || `PRODUCCION TURNO ${tipoLabel} ${fechaSlash}`;
+      agregarHojaTurnoSheetJS(wb, nombreHoja, t.filas || [], titulo);
+    });
+    const wbArray = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([wbArray], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    descargarBlob(blob, `${nombreArchivo}.xlsx`);
   }
 }
 

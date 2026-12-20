@@ -25,6 +25,7 @@ import {
   ListChecks,
   CheckSquare,
   ArrowRight,
+  Calendar,
 } from 'lucide-react';
 import {
   getSupabaseConfig,
@@ -413,13 +414,148 @@ export const HistorialDBView: React.FC = () => {
           titulo: `PRODUCCION TURNO ${rec.tipo === 'noche' ? 'NOCHE' : 'DIA'} ${fechaCorta(rec.fecha)}`,
         }))
       );
-      showToast('ok', `Excel exportado con ${turnosSeleccionadosLista.length} hoja(s)`);
+      showToast('ok', `Excel exportado con ${turnosSeleccionadosLista.length} hoja(s) + Resumen`);
     } catch (err: any) {
       showToast('error', err?.message || 'Error al exportar varios turnos');
     } finally {
       setExportandoMultiExcel(false);
     }
   };
+
+  // Date-range quick multi-shift Excel export modal
+  const [modalExportarRango, setModalExportarRango] = useState(false);
+  const [rangoDesde, setRangoDesde] = useState('');
+  const [rangoHasta, setRangoHasta] = useState('');
+  const [rangoTipo, setRangoTipo] = useState<'' | 'dia' | 'noche'>('');
+  const [rangoConsultarNube, setRangoConsultarNube] = useState(false);
+  const [exportandoRango, setExportandoRango] = useState(false);
+
+  // Instant shift comparison panel (zero extra Supabase requests — computed on loaded `turnos`)
+  const [mostrarComparativa, setMostrarComparativa] = useState(false);
+
+  const hoyIsoStr = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const restarDiasIso = (dias: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - dias);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const abrirModalExportarRango = () => {
+    if (desde || hasta) {
+      setRangoDesde(desde || '');
+      setRangoHasta(hasta || hoyIsoStr());
+    } else if (turnos.length > 0) {
+      const fechas = turnos.map((t) => t.fecha).filter(Boolean).sort();
+      setRangoDesde(fechas[0] || restarDiasIso(6));
+      setRangoHasta(fechas[fechas.length - 1] || hoyIsoStr());
+    } else {
+      setRangoDesde(restarDiasIso(6));
+      setRangoHasta(hoyIsoStr());
+    }
+    setRangoTipo(filtroTurno === 'dia' || filtroTurno === 'noche' ? filtroTurno : '');
+    setRangoConsultarNube(turnos.length === 0);
+    setModalExportarRango(true);
+  };
+
+  const turnosEnRangoCargados = useMemo(() => {
+    return turnos.filter((t) => {
+      if (rangoDesde && t.fecha < rangoDesde) return false;
+      if (rangoHasta && t.fecha > rangoHasta) return false;
+      if (rangoTipo && t.tipo !== rangoTipo) return false;
+      return true;
+    });
+  }, [turnos, rangoDesde, rangoHasta, rangoTipo]);
+
+  const totalUnidadesRangoCargados = useMemo(() => {
+    return turnosEnRangoCargados.reduce((acc, t) => acc + totalFilas(t.filas || []), 0);
+  }, [turnosEnRangoCargados]);
+
+  const handleDescargarExcelPorRango = async () => {
+    if (rangoDesde && rangoHasta && rangoDesde > rangoHasta) {
+      showToast('error', 'La fecha "Desde" no puede ser mayor que "Hasta"');
+      return;
+    }
+
+    setExportandoRango(true);
+    try {
+      let listaAExportar: TurnoDBRow[] = turnosEnRangoCargados;
+
+      if (rangoConsultarNube) {
+        const cfg = getSupabaseConfig(false);
+        if (!cfg) {
+          showToast('error', 'Falta configuración de Supabase');
+          return;
+        }
+        let q = 'turnos?select=fecha,tipo,filas,turno,created_by,created_by_email,updated_at&order=fecha.asc,tipo.asc&limit=500';
+        if (rangoDesde) q += '&fecha=gte.' + rangoDesde;
+        if (rangoHasta) q += '&fecha=lte.' + rangoHasta;
+        if (rangoTipo) q += '&tipo=eq.' + rangoTipo;
+        const rows: TurnoDBRow[] = await sbFetch(cfg, q, undefined, session);
+        listaAExportar = rows || [];
+      }
+
+      if (listaAExportar.length === 0) {
+        showToast('error', 'No hay turnos en el rango elegido');
+        return;
+      }
+
+      await exportarVariosTurnosExcel(
+        listaAExportar.map((rec) => ({
+          fecha: rec.fecha,
+          tipo: rec.tipo,
+          filas: rec.filas || [],
+          titulo: `PRODUCCION TURNO ${rec.tipo === 'noche' ? 'NOCHE' : 'DIA'} ${fechaCorta(rec.fecha)}`,
+        }))
+      );
+      showToast('ok', `Excel exportado: Resumen + ${listaAExportar.length} turno(s)`);
+      setModalExportarRango(false);
+    } catch (err: any) {
+      showToast('error', err?.message || 'Error al exportar Excel por rango');
+    } finally {
+      setExportandoRango(false);
+    }
+  };
+
+  const comparativaTurnos = useMemo(() => {
+    const empty = { count: 0, total: 0, merma: 0, maqSum: 0 };
+    const dia = { ...empty };
+    const noche = { ...empty };
+
+    const items = turnos.map((t) => {
+      const filas = t.filas || [];
+      const total = filas.reduce((a, f) => a + (f.total || 0), 0);
+      const merma = filas.reduce((a, f) => a + (f.merma || 0), 0);
+      const maqs = new Set(filas.map((f) => String(f.maquina || '').trim().toLowerCase()).filter(Boolean)).size;
+      const bucket = t.tipo === 'noche' ? noche : dia;
+      bucket.count += 1;
+      bucket.total += total;
+      bucket.merma += merma;
+      bucket.maqSum += maqs;
+      return {
+        key: `${t.fecha}-${t.tipo}`,
+        fecha: t.fecha,
+        tipo: t.tipo,
+        total,
+        merma,
+        pctMerma: total > 0 ? (merma / total) * 100 : 0,
+      };
+    });
+
+    const recientes = [...items]
+      .sort((a, b) => {
+        const cmp = String(a.fecha || '').localeCompare(String(b.fecha || ''));
+        if (cmp !== 0) return cmp;
+        return (a.tipo === 'noche' ? 1 : 0) - (b.tipo === 'noche' ? 1 : 0);
+      })
+      .slice(-14);
+
+    const maxTotal = Math.max(...recientes.map((x) => x.total), 1);
+    return { dia, noche, recientes, maxTotal };
+  }, [turnos]);
 
   const ejecutarEliminarTurnosMasivo = async () => {
     if (!esAdmin || !modalEliminarTurnosMasivo || modalEliminarTurnosMasivo.length === 0) return;
@@ -1532,6 +1668,16 @@ export const HistorialDBView: React.FC = () => {
 
           <button
             type="button"
+            onClick={abrirModalExportarRango}
+            className="bg-[#1F7A45] hover:bg-[#38A169] text-white py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold cursor-pointer active:scale-95 min-h-[42px] flex items-center justify-center gap-1.5"
+            title="Elegir un rango de fechas para descargar varios turnos en un solo Excel con hoja Resumen"
+          >
+            <FileSpreadsheet size={15} />
+            <span>Excel por Rango</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setModoSeleccionTurnos((prev) => {
                 const next = !prev;
@@ -1647,6 +1793,127 @@ export const HistorialDBView: React.FC = () => {
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Collapsible quick comparison (instant, zero extra Supabase requests) */}
+      {!cargando && turnos.length > 0 && (
+        <div className="bg-[#1A202C] border border-[#2D3748] rounded-2xl overflow-hidden shadow-sm">
+          <button
+            type="button"
+            onClick={() => setMostrarComparativa((v) => !v)}
+            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#232A38]/50 transition-colors cursor-pointer bg-transparent border-none"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <TrendingUp size={15} className="text-[#F2A93B] shrink-0" />
+              <span className="text-xs sm:text-sm font-bold text-white font-['Oswald',sans-serif] tracking-wide uppercase">
+                Comparativa rápida ({turnos.length} turnos cargados)
+              </span>
+              <span className="hidden sm:inline text-[11px] text-[#A0AEC0]">
+                Sin consultas extra a la nube
+              </span>
+            </div>
+            <span className="text-[#A0AEC0] shrink-0">
+              {mostrarComparativa ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </span>
+          </button>
+
+          {mostrarComparativa && (
+            <div className="px-3.5 pb-3.5 pt-2 border-t border-[#2D3748] space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="bg-[#232A38] border border-[#F2A93B]/35 rounded-xl p-3 space-y-1">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#F6AD55]">
+                    <span className="flex items-center gap-1.5">
+                      <Sun size={13} /> Turno Día ({comparativaTurnos.dia.count})
+                    </span>
+                    <span className="font-['IBM_Plex_Mono',monospace] text-white">
+                      {comparativaTurnos.dia.total.toLocaleString('es-PE')} u
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#CBD5E0]">
+                    <span>
+                      Prom.:{' '}
+                      <strong className="font-['IBM_Plex_Mono',monospace]">
+                        {comparativaTurnos.dia.count > 0
+                          ? Math.round(comparativaTurnos.dia.total / comparativaTurnos.dia.count).toLocaleString('es-PE')
+                          : 0}{' '}
+                        u/turno
+                      </strong>
+                    </span>
+                    <span className="text-[#FC8181] font-['IBM_Plex_Mono',monospace]">
+                      Merma:{' '}
+                      {comparativaTurnos.dia.total > 0
+                        ? ((comparativaTurnos.dia.merma / comparativaTurnos.dia.total) * 100).toFixed(2)
+                        : '0.00'}
+                      %
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-[#232A38] border border-[#63B3ED]/35 rounded-xl p-3 space-y-1">
+                  <div className="flex items-center justify-between text-xs font-bold text-[#63B3ED]">
+                    <span className="flex items-center gap-1.5">
+                      <Moon size={13} /> Turno Noche ({comparativaTurnos.noche.count})
+                    </span>
+                    <span className="font-['IBM_Plex_Mono',monospace] text-white">
+                      {comparativaTurnos.noche.total.toLocaleString('es-PE')} u
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-[#CBD5E0]">
+                    <span>
+                      Prom.:{' '}
+                      <strong className="font-['IBM_Plex_Mono',monospace]">
+                        {comparativaTurnos.noche.count > 0
+                          ? Math.round(comparativaTurnos.noche.total / comparativaTurnos.noche.count).toLocaleString('es-PE')
+                          : 0}{' '}
+                        u/turno
+                      </strong>
+                    </span>
+                    <span className="text-[#FC8181] font-['IBM_Plex_Mono',monospace]">
+                      Merma:{' '}
+                      {comparativaTurnos.noche.total > 0
+                        ? ((comparativaTurnos.noche.merma / comparativaTurnos.noche.total) * 100).toFixed(2)
+                        : '0.00'}
+                      %
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {comparativaTurnos.recientes.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[10.5px] font-semibold text-[#A0AEC0] uppercase tracking-wide">
+                    Últimos {comparativaTurnos.recientes.length} turnos cargados (orden cronológico)
+                  </div>
+                  <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
+                    {comparativaTurnos.recientes.map((it) => {
+                      const pct = Math.max(2, Math.round((it.total / comparativaTurnos.maxTotal) * 100));
+                      const esNoche = it.tipo === 'noche';
+                      return (
+                        <div key={it.key} className="flex items-center gap-2 text-[11px]">
+                          <span className="w-[74px] shrink-0 font-['IBM_Plex_Mono',monospace] text-[#CBD5E0]">
+                            {fechaCorta(it.fecha).slice(0, 5)} {esNoche ? 'N' : 'D'}
+                          </span>
+                          <div className="flex-1 h-3 rounded bg-[#12161F] border border-[#2D3748] overflow-hidden">
+                            <div
+                              className={`h-full rounded ${esNoche ? 'bg-[#63B3ED]' : 'bg-[#F2A93B]'}`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="w-[72px] shrink-0 text-right font-['IBM_Plex_Mono',monospace] font-bold text-white tabular-nums">
+                            {it.total.toLocaleString('es-PE')}
+                          </span>
+                          <span className="w-[46px] shrink-0 text-right font-['IBM_Plex_Mono',monospace] text-[#FC8181] text-[10px] tabular-nums">
+                            {it.pctMerma.toFixed(1)}%
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -2438,6 +2705,172 @@ export const HistorialDBView: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Modal Exportar Excel por Rango de Fechas */}
+      {modalExportarRango && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4 backdrop-blur-xs">
+          <div className="bg-[#1A202C] border border-[#2D3748] rounded-2xl p-4 sm:p-5 max-w-md w-full shadow-2xl space-y-3.5 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-[#2D3748] pb-2.5">
+              <div className="flex items-center gap-2">
+                <Calendar size={18} className="text-[#38A169]" />
+                <h3 className="text-white font-['Oswald',sans-serif] text-base font-bold tracking-wide uppercase m-0">
+                  Exportar Excel por Rango
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalExportarRango(false)}
+                className="text-[#A0AEC0] hover:text-white p-1 rounded-lg cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#CBD5E0] m-0">
+              Genera un solo archivo Excel con la hoja <strong className="text-[#F6AD55]">RESUMEN</strong> al inicio y una hoja por cada turno (<strong className="text-white">TURNO DIA / NOCHE DD-MM-AAAA</strong>).
+            </p>
+
+            {/* Quick presets */}
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const h = hoyIsoStr();
+                  setRangoDesde(h);
+                  setRangoHasta(h);
+                }}
+                className="py-1 px-2.5 rounded-lg bg-[#232A38] border border-[#4A5568] text-[11px] font-semibold text-[#CBD5E0] hover:text-white cursor-pointer"
+              >
+                Hoy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRangoDesde(restarDiasIso(2));
+                  setRangoHasta(hoyIsoStr());
+                }}
+                className="py-1 px-2.5 rounded-lg bg-[#232A38] border border-[#4A5568] text-[11px] font-semibold text-[#CBD5E0] hover:text-white cursor-pointer"
+              >
+                Últ. 3 días
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRangoDesde(restarDiasIso(6));
+                  setRangoHasta(hoyIsoStr());
+                }}
+                className="py-1 px-2.5 rounded-lg bg-[#232A38] border border-[#4A5568] text-[11px] font-semibold text-[#CBD5E0] hover:text-white cursor-pointer"
+              >
+                Últ. 7 días
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const d = new Date();
+                  const inicioMes = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+                  setRangoDesde(inicioMes);
+                  setRangoHasta(hoyIsoStr());
+                }}
+                className="py-1 px-2.5 rounded-lg bg-[#232A38] border border-[#4A5568] text-[11px] font-semibold text-[#CBD5E0] hover:text-white cursor-pointer"
+              >
+                Este mes
+              </button>
+              {turnos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fechas = turnos.map((t) => t.fecha).filter(Boolean).sort();
+                    setRangoDesde(fechas[0] || '');
+                    setRangoHasta(fechas[fechas.length - 1] || '');
+                  }}
+                  className="py-1 px-2.5 rounded-lg bg-[#232A38] border border-[#F2A93B]/40 text-[11px] font-semibold text-[#F6AD55] hover:bg-[#3A2E1B] cursor-pointer"
+                >
+                  Todos cargados ({turnos.length})
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#CBD5E0] mb-1 uppercase">Desde</label>
+                <input
+                  type="date"
+                  value={rangoDesde}
+                  onChange={(e) => setRangoDesde(e.target.value)}
+                  className="w-full py-2 px-2.5 rounded-xl border border-[#4A5568] text-xs font-['IBM_Plex_Mono',monospace] bg-[#232A38] text-white outline-none focus:border-[#F2A93B] min-h-[40px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#CBD5E0] mb-1 uppercase">Hasta</label>
+                <input
+                  type="date"
+                  value={rangoHasta}
+                  onChange={(e) => setRangoHasta(e.target.value)}
+                  className="w-full py-2 px-2.5 rounded-xl border border-[#4A5568] text-xs font-['IBM_Plex_Mono',monospace] bg-[#232A38] text-white outline-none focus:border-[#F2A93B] min-h-[40px]"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-[#CBD5E0] mb-1 uppercase">Turno</label>
+              <select
+                value={rangoTipo}
+                onChange={(e) => setRangoTipo(e.target.value as '' | 'dia' | 'noche')}
+                className="w-full py-2 px-2.5 rounded-xl border border-[#4A5568] text-xs bg-[#232A38] text-white outline-none focus:border-[#F2A93B] min-h-[40px]"
+              >
+                <option value="">Todos los turnos (Día y Noche)</option>
+                <option value="dia">Solo Turno Día</option>
+                <option value="noche">Solo Turno Noche</option>
+              </select>
+            </div>
+
+            <label className="flex items-start gap-2 p-2.5 rounded-xl bg-[#232A38] border border-[#2D3748] text-xs text-[#CBD5E0] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rangoConsultarNube}
+                onChange={(e) => setRangoConsultarNube(e.target.checked)}
+                className="mt-0.5 accent-[#38A169]"
+              />
+              <span>
+                Consultar también en Supabase al descargar (útil si el rango incluye fechas fuera de los turnos cargados en pantalla).
+              </span>
+            </label>
+
+            <div className="p-2.5 rounded-xl bg-[#12161F] border border-[#2D3748] flex items-center justify-between text-xs">
+              <span className="text-[#A0AEC0]">Coinciden en pantalla:</span>
+              <span className="font-['IBM_Plex_Mono',monospace] font-bold text-[#F2A93B]">
+                {turnosEnRangoCargados.length} turno(s) · {totalUnidadesRangoCargados.toLocaleString('es-PE')} u
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={exportandoRango}
+                onClick={() => setModalExportarRango(false)}
+                className="py-2.5 px-4 rounded-xl bg-[#232A38] border border-[#4A5568] text-[#CBD5E0] hover:text-white text-xs font-semibold cursor-pointer min-h-[42px]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={exportandoRango || (!rangoConsultarNube && turnosEnRangoCargados.length === 0)}
+                onClick={handleDescargarExcelPorRango}
+                className="flex-1 bg-[#1F7A45] hover:bg-[#38A169] text-white py-2.5 px-4 rounded-xl text-xs font-bold uppercase font-['Oswald',sans-serif] tracking-wider cursor-pointer flex items-center justify-center gap-1.5 min-h-[42px] disabled:opacity-45"
+              >
+                <FileSpreadsheet size={15} />
+                <span>
+                  {exportandoRango
+                    ? 'Generando...'
+                    : rangoConsultarNube
+                    ? 'Consultar y Descargar'
+                    : `Descargar Excel (${turnosEnRangoCargados.length})`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

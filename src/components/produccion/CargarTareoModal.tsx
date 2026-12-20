@@ -23,6 +23,14 @@ import { useApp } from '../../context/AppContext';
 import { STORAGE_KEYS } from '../../services/storage';
 import { copiarAlPortapapeles } from '../../services/reports';
 import {
+  buscarMemoriaModelosTareo,
+  calcularRepartoSugerido,
+  cargarMemoriaModelosTareo,
+  guardarDistribucionModelosTareo,
+  guardarMemoriaCompleta,
+  guardarModeloUnicoTareo,
+} from '../../services/tareoMemoria';
+import {
   AnalisisTareoResultado,
   AplicarTareoOpciones,
   ItemOrdenTareoRevisado,
@@ -49,11 +57,13 @@ interface EstadoProdUI {
   cantPorModelo: Record<number, number>;
   mermaPorModelo: Record<number, number>;
   mermaEditadaManual: boolean;
+  sugeridoPorMemoria?: boolean;
 }
 
 interface EstadoOrdenUI {
   incluir: boolean;
   modeloIdx: number;
+  sugeridoPorMemoria?: boolean;
 }
 
 const CONTRATO_JSON_EJEMPLO = `{
@@ -124,6 +134,8 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
     });
   }, [payload, maquinas, turno, catalogo]);
 
+  const memoriaModelosRef = useRef(cargarMemoriaModelosTareo());
+
   // Initialize / sync per-item decisions whenever payload or global mode changes
   useEffect(() => {
     if (!analisis) {
@@ -132,6 +144,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
       return;
     }
 
+    const mem = memoriaModelosRef.current;
     const nextProd: Record<string, EstadoProdUI> = {};
     analisis.producciones.forEach((item) => {
       let incluir = true;
@@ -166,10 +179,46 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
 
       const cantInit: Record<number, number> = {};
       const mermaInit: Record<number, number> = {};
+      const indicesValidos = item.modelosOpciones.map((m) => m.modeloIdx);
       item.modelosOpciones.forEach((m) => {
         cantInit[m.modeloIdx] = 0;
         mermaInit[m.modeloIdx] = 0;
       });
+
+      let sugerido = false;
+      const cantObjetivo =
+        !incluir
+          ? 0
+          : accion === 'agregar' && item.estado === 'incremento'
+          ? item.deltaCantidad
+          : item.tareoCantidad;
+      const mermaObjetivo =
+        !incluir
+          ? 0
+          : accion === 'agregar' && item.estado === 'incremento'
+          ? item.deltaMerma
+          : item.tareoMerma;
+
+      if (incluir && item.requiereCuadrarModelos && cantObjetivo > 0) {
+        const entry = buscarMemoriaModelosTareo(
+          mem,
+          item.maquinaNombre,
+          item.codigoMaquina,
+          item.opCatalogo || item.op
+        );
+        const reparto = calcularRepartoSugerido(entry, indicesValidos, cantObjetivo);
+        if (reparto) {
+          Object.assign(cantInit, reparto);
+          sugerido = true;
+          if (mermaObjetivo > 0) {
+            const dist = item.modelosOpciones.map((mo) => ({
+              modeloIdx: mo.modeloIdx,
+              cantidad: reparto[mo.modeloIdx] || 0,
+            }));
+            Object.assign(mermaInit, distribuirMermaProporcional(dist, mermaObjetivo));
+          }
+        }
+      }
 
       nextProd[item.key] = {
         incluir,
@@ -177,21 +226,41 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
         cantPorModelo: cantInit,
         mermaPorModelo: mermaInit,
         mermaEditadaManual: false,
+        sugeridoPorMemoria: sugerido,
       };
     });
     setProdEstados(nextProd);
 
     const nextOrd: Record<string, EstadoOrdenUI> = {};
     analisis.ordenes.forEach((ord) => {
-      const modeloPre =
+      let modeloPre =
         ord.modeloIdxTareo >= 0
           ? ord.modeloIdxTareo
           : ord.modeloIdxActual >= 0
           ? ord.modeloIdxActual
           : -1;
+      let sugerido = false;
+      if (modeloPre < 0 && ord.esMultiModelo && ord.tipoProducto !== 'pp') {
+        const entry = buscarMemoriaModelosTareo(
+          mem,
+          ord.maquinaNombre,
+          ord.codigoMaquina,
+          ord.opCatalogo || ord.op
+        );
+        if (
+          entry &&
+          typeof entry.ultimoModeloIdx === 'number' &&
+          entry.ultimoModeloIdx >= 0 &&
+          ord.modelosOpciones.some((m) => m.modeloIdx === entry.ultimoModeloIdx)
+        ) {
+          modeloPre = entry.ultimoModeloIdx;
+          sugerido = true;
+        }
+      }
       nextOrd[ord.key] = {
         incluir: true,
         modeloIdx: modeloPre,
+        sugeridoPorMemoria: sugerido,
       };
     });
     setOrdenEstados(nextOrd);
@@ -323,6 +392,49 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
           ...est,
           cantPorModelo: nextCant,
           mermaPorModelo: nextMerma,
+          sugeridoPorMemoria: false,
+        },
+      };
+    });
+  };
+
+  const aplicarSugerenciaMemoriaItem = (item: ItemProdTareoRevisado) => {
+    const entry = buscarMemoriaModelosTareo(
+      memoriaModelosRef.current,
+      item.maquinaNombre,
+      item.codigoMaquina,
+      item.opCatalogo || item.op
+    );
+    if (!entry) return;
+    setProdEstados((prev) => {
+      const est = prev[item.key];
+      if (!est) return prev;
+      const { cantidadObjetivo, mermaObjetivo } = getObjetivosItem(item, est);
+      if (cantidadObjetivo <= 0) return prev;
+      const reparto = calcularRepartoSugerido(
+        entry,
+        item.modelosOpciones.map((m) => m.modeloIdx),
+        cantidadObjetivo
+      );
+      if (!reparto) return prev;
+      const nextMerma =
+        mermaObjetivo > 0
+          ? distribuirMermaProporcional(
+              item.modelosOpciones.map((mo) => ({
+                modeloIdx: mo.modeloIdx,
+                cantidad: reparto[mo.modeloIdx] || 0,
+              })),
+              mermaObjetivo
+            )
+          : est.mermaPorModelo;
+      return {
+        ...prev,
+        [item.key]: {
+          ...est,
+          cantPorModelo: reparto,
+          mermaPorModelo: nextMerma,
+          mermaEditadaManual: false,
+          sugeridoPorMemoria: true,
         },
       };
     });
@@ -374,6 +486,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
           cantPorModelo: cZero,
           mermaPorModelo: mZero,
           mermaEditadaManual: false,
+          sugeridoPorMemoria: false,
         },
       };
     });
@@ -547,6 +660,43 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
       catalogo,
       decisiones,
     });
+
+    // Persist smart memory of multi-model splits & chosen single models
+    const nextMem = { ...memoriaModelosRef.current };
+    let memModificada = false;
+
+    analisis.ordenes.forEach((ord) => {
+      const estOrd = ordenEstados[ord.key];
+      if (estOrd && estOrd.incluir && ord.esMultiModelo && estOrd.modeloIdx >= 0) {
+        guardarModeloUnicoTareo(nextMem, {
+          maquinaNombre: ord.maquinaNombre,
+          codigoMaquina: ord.codigoMaquina,
+          op: ord.opCatalogo || ord.op,
+          modeloIdx: estOrd.modeloIdx,
+        });
+        memModificada = true;
+      }
+    });
+
+    analisis.producciones.forEach((item) => {
+      const est = prodEstados[item.key];
+      if (!est || !est.incluir || !itemDebeCuadrarModelos(item)) return;
+      const { cantidadObjetivo } = getObjetivosItem(item, est);
+      if (cantidadObjetivo > 0) {
+        guardarDistribucionModelosTareo(nextMem, {
+          maquinaNombre: item.maquinaNombre,
+          codigoMaquina: item.codigoMaquina,
+          op: item.opCatalogo || item.op,
+          cantPorModelo: est.cantPorModelo,
+        });
+        memModificada = true;
+      }
+    });
+
+    if (memModificada) {
+      memoriaModelosRef.current = nextMem;
+      guardarMemoriaCompleta(nextMem);
+    }
 
     setMaquinas(maquinasSiguientes);
     setTurno(turnoSiguiente);
@@ -1381,6 +1531,43 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                   </div>
                                 </div>
 
+                                {(() => {
+                                  const memEntry = buscarMemoriaModelosTareo(
+                                    memoriaModelosRef.current,
+                                    item.maquinaNombre,
+                                    item.codigoMaquina,
+                                    item.opCatalogo || item.op
+                                  );
+                                  const tieneSugerencia = Boolean(
+                                    cantidadObjetivo > 0 &&
+                                      memEntry &&
+                                      calcularRepartoSugerido(
+                                        memEntry,
+                                        item.modelosOpciones.map((m) => m.modeloIdx),
+                                        cantidadObjetivo
+                                      )
+                                  );
+                                  if (!tieneSugerencia) return null;
+                                  return (
+                                    <div className="flex items-center justify-between gap-2 flex-wrap px-2 py-1 rounded-lg bg-[#2B6CB0]/15 border border-[#63B3ED]/35 text-[10.5px]">
+                                      <span className="text-[#93C5FD]">
+                                        {est.sugeridoPorMemoria
+                                          ? 'Sugerido automáticamente según tu última carga.'
+                                          : 'Hay una distribución guardada de tu última carga.'}
+                                      </span>
+                                      {!est.sugeridoPorMemoria && (
+                                        <button
+                                          type="button"
+                                          onClick={() => aplicarSugerenciaMemoriaItem(item)}
+                                          className="text-[#F6AD55] hover:underline font-bold cursor-pointer bg-transparent border-none p-0"
+                                        >
+                                          Usar última distribución
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
+
                                 <div className="space-y-1.5">
                                   {item.modelosOpciones.map((mo) => {
                                     const valCant = est.cantPorModelo[mo.modeloIdx] || 0;
@@ -1566,8 +1753,13 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
 
                             {mostrarSelectorModelo && (
                               <div className="bg-[#12161F] border border-[#F2A93B]/40 rounded-xl p-2 space-y-1.5">
-                                <div className="text-[10.5px] font-semibold text-[#F6AD55]">
-                                  Elige qué modelo se está produciendo en {ord.maquinaNombre}:
+                                <div className="text-[10.5px] font-semibold text-[#F6AD55] flex items-center justify-between gap-2 flex-wrap">
+                                  <span>Elige qué modelo se está produciendo en {ord.maquinaNombre}:</span>
+                                  {estOrd.sugeridoPorMemoria && (
+                                    <span className="text-[10px] text-[#93C5FD] font-normal">
+                                      Recordado de tu última carga
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex flex-wrap gap-1.5">
                                   {ord.modelosOpciones.map((mo) => {
@@ -1579,7 +1771,7 @@ export const CargarTareoModal: React.FC<CargarTareoModalProps> = ({ onClose }) =
                                         onClick={() =>
                                           setOrdenEstados((prev) => ({
                                             ...prev,
-                                            [ord.key]: { ...estOrd, modeloIdx: mo.modeloIdx },
+                                            [ord.key]: { ...estOrd, modeloIdx: mo.modeloIdx, sugeridoPorMemoria: false },
                                           }))
                                         }
                                         className={`text-left whitespace-normal break-words py-1.5 sm:py-1 px-2.5 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${

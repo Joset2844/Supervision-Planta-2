@@ -1769,6 +1769,400 @@ export interface TurnoParaExcelMulti {
   titulo?: string;
 }
 
+interface ResumenShiftRow {
+  fechaLabel: string;
+  tipoLabel: string;
+  nombreHoja: string;
+  maquinasCount: number;
+  registrosCount: number;
+  total: number;
+  merma: number;
+  pctMerma: number;
+}
+
+interface ResumenAreaRow {
+  label: string;
+  turnosCount: number;
+  total: number;
+  merma: number;
+  pctMerma: number;
+  pctDelTotal: number;
+}
+
+interface ResumenMaquinaRow {
+  maquina: string;
+  codigo: string;
+  areaLabel: string;
+  turnosCount: number;
+  total: number;
+  merma: number;
+  pctMerma: number;
+}
+
+function construirDatosResumenMulti(
+  turnosConHoja: Array<TurnoParaExcelMulti & { nombreHoja: string }>
+) {
+  const porTurno: ResumenShiftRow[] = [];
+  const areaMap = new Map<string, { label: string; turnos: Set<string>; total: number; merma: number }>();
+  AREAS_ORDEN.forEach((a) => {
+    areaMap.set(a.key, { label: a.label, turnos: new Set(), total: 0, merma: 0 });
+  });
+  const maqMap = new Map<
+    string,
+    { maquina: string; codigo: string; areaLabel: string; turnos: Set<string>; total: number; merma: number }
+  >();
+
+  let totalGeneral = 0;
+  let mermaGeneral = 0;
+  let registrosGeneral = 0;
+
+  const labelAreaDe = (key: string) => {
+    const found = AREAS_ORDEN.find((a) => a.key === key);
+    return found ? found.label : 'SIN AREA ASIGNADA';
+  };
+
+  turnosConHoja.forEach((t, idx) => {
+    const turnoId = `${t.fecha}-${t.tipo}-${idx}`;
+    const filas = t.filas || [];
+    const maqs = new Set<string>();
+    let totalT = 0;
+    let mermaT = 0;
+
+    filas.forEach((f) => {
+      const mName = String(f.maquina || '').trim();
+      const cant = f.total || 0;
+      const merm = f.merma || 0;
+      totalT += cant;
+      mermaT += merm;
+      if (mName) maqs.add(mName.toLowerCase());
+
+      const areaKey = AREAS_ORDEN.some((a) => a.key === (f.area || '')) ? f.area || '' : '';
+      const aEntry = areaMap.get(areaKey)!;
+      aEntry.turnos.add(turnoId);
+      aEntry.total += cant;
+      aEntry.merma += merm;
+
+      const mKey = mName.toLowerCase() || 'sin_maquina';
+      if (!maqMap.has(mKey)) {
+        maqMap.set(mKey, {
+          maquina: mName || 'Sin máquina',
+          codigo: f.codigoMaquina || '',
+          areaLabel: labelAreaDe(areaKey),
+          turnos: new Set(),
+          total: 0,
+          merma: 0,
+        });
+      }
+      const mEntry = maqMap.get(mKey)!;
+      if (!mEntry.codigo && f.codigoMaquina) mEntry.codigo = f.codigoMaquina;
+      mEntry.turnos.add(turnoId);
+      mEntry.total += cant;
+      mEntry.merma += merm;
+    });
+
+    totalGeneral += totalT;
+    mermaGeneral += mermaT;
+    registrosGeneral += filas.length;
+
+    const fechaLabel = formatearFechaHojaDDMMAAAA(t.fecha, t.titulo).replace(/-/g, '/');
+    const tipoLabel = String(t.tipo || '').toLowerCase().includes('noche') ? 'NOCHE' : 'DIA';
+
+    porTurno.push({
+      fechaLabel,
+      tipoLabel,
+      nombreHoja: t.nombreHoja,
+      maquinasCount: maqs.size,
+      registrosCount: filas.length,
+      total: totalT,
+      merma: mermaT,
+      pctMerma: totalT > 0 ? mermaT / totalT : 0,
+    });
+  });
+
+  const porArea: ResumenAreaRow[] = [];
+  AREAS_ORDEN.forEach((a) => {
+    const e = areaMap.get(a.key)!;
+    if (e.turnos.size === 0 && e.total === 0 && e.merma === 0) return;
+    porArea.push({
+      label: e.label,
+      turnosCount: e.turnos.size,
+      total: e.total,
+      merma: e.merma,
+      pctMerma: e.total > 0 ? e.merma / e.total : 0,
+      pctDelTotal: totalGeneral > 0 ? e.total / totalGeneral : 0,
+    });
+  });
+
+  const porMaquina: ResumenMaquinaRow[] = Array.from(maqMap.values())
+    .map((m) => ({
+      maquina: m.maquina,
+      codigo: m.codigo,
+      areaLabel: m.areaLabel,
+      turnosCount: m.turnos.size,
+      total: m.total,
+      merma: m.merma,
+      pctMerma: m.total > 0 ? m.merma / m.total : 0,
+    }))
+    .sort((a, b) => b.total - a.total);
+
+  return {
+    porTurno,
+    porArea,
+    porMaquina,
+    totalGeneral,
+    mermaGeneral,
+    registrosGeneral,
+    pctMermaGeneral: totalGeneral > 0 ? mermaGeneral / totalGeneral : 0,
+  };
+}
+
+function agregarHojaResumenExcelJS(
+  wb: ExcelJS.Workbook,
+  nombreHojaResumen: string,
+  tituloResumen: string,
+  turnosConHoja: Array<TurnoParaExcelMulti & { nombreHoja: string }>
+) {
+  const ws = wb.addWorksheet(nombreHojaResumen);
+  ws.columns = [
+    { width: 20 },
+    { width: 13 },
+    { width: 26 },
+    { width: 13 },
+    { width: 13 },
+    { width: 18 },
+    { width: 12 },
+    { width: 13 },
+  ];
+
+  const data = construirDatosResumenMulti(turnosConHoja);
+
+  // Main title
+  ws.mergeCells(1, 1, 1, 8);
+  const rTitulo = ws.getRow(1);
+  rTitulo.height = 24;
+  rTitulo.getCell(1).value = tituloResumen;
+  rTitulo.getCell(1).font = { bold: true, size: 14, color: { argb: 'FFFFFFFF' } };
+  rTitulo.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF12161F' } };
+  rTitulo.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+
+  let fila = 2;
+
+  // Section 1: Resumen por Turno
+  const drawSectionBar = (txt: string) => {
+    ws.mergeCells(fila, 1, fila, 8);
+    const r = ws.getRow(fila);
+    r.getCell(1).value = txt;
+    r.getCell(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    r.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD97706' } };
+    fila++;
+  };
+
+  const drawHeaderRow = (headers: string[]) => {
+    const rHead = ws.getRow(fila);
+    headers.forEach((h, i) => {
+      const c = rHead.getCell(i + 1);
+      c.value = h;
+      c.font = { bold: true, color: { argb: 'FF333333' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } };
+      c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      c.border = EXCELJS_BORDES;
+    });
+    fila++;
+  };
+
+  drawSectionBar(`RESUMEN POR TURNO (${data.porTurno.length} TURNOS)`);
+  drawHeaderRow(['FECHA', 'TURNO', 'HOJA', 'MAQUINAS', 'REGISTROS', 'TOTAL PRODUCCION', 'MERMA', '% MERMA']);
+
+  data.porTurno.forEach((row) => {
+    const r = ws.getRow(fila);
+    const hojaEsc = row.nombreHoja.replace(/'/g, "''");
+    r.getCell(1).value = row.fechaLabel;
+    r.getCell(2).value = row.tipoLabel;
+    r.getCell(3).value = { text: row.nombreHoja, hyperlink: `#'${hojaEsc}'!A1` };
+    r.getCell(4).value = row.maquinasCount;
+    r.getCell(5).value = row.registrosCount;
+    r.getCell(6).value = row.total;
+    r.getCell(7).value = row.merma;
+    r.getCell(8).value = row.pctMerma;
+
+    for (let i = 1; i <= 8; i++) {
+      const c = r.getCell(i);
+      c.border = EXCELJS_BORDES;
+      c.alignment = { vertical: 'middle', horizontal: i <= 2 || i === 4 || i === 5 ? 'center' : i >= 6 ? 'right' : 'left' };
+    }
+    r.getCell(3).font = { color: { argb: 'FF1E40AF' }, underline: true };
+    r.getCell(6).numFmt = '#,##0';
+    r.getCell(7).numFmt = '#,##0';
+    r.getCell(7).font = { color: { argb: 'FFC0392B' } };
+    r.getCell(8).numFmt = '0.00%';
+    fila++;
+  });
+
+  // Total row for turnos
+  ws.mergeCells(fila, 1, fila, 4);
+  const rTotT = ws.getRow(fila);
+  rTotT.getCell(1).value = 'TOTAL GENERAL';
+  rTotT.getCell(5).value = data.registrosGeneral;
+  rTotT.getCell(6).value = data.totalGeneral;
+  rTotT.getCell(7).value = data.mermaGeneral;
+  rTotT.getCell(8).value = data.pctMermaGeneral;
+  for (let i = 1; i <= 8; i++) {
+    const c = rTotT.getCell(i);
+    c.font = { bold: true };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFDEBD0' } };
+    c.border = EXCELJS_BORDES;
+  }
+  rTotT.getCell(5).alignment = { horizontal: 'center' };
+  rTotT.getCell(6).alignment = { horizontal: 'right' };
+  rTotT.getCell(6).numFmt = '#,##0';
+  rTotT.getCell(7).alignment = { horizontal: 'right' };
+  rTotT.getCell(7).numFmt = '#,##0';
+  rTotT.getCell(7).font = { bold: true, color: { argb: 'FFC0392B' } };
+  rTotT.getCell(8).alignment = { horizontal: 'right' };
+  rTotT.getCell(8).numFmt = '0.00%';
+  fila += 2;
+
+  // Section 2: Resumen por Area
+  if (data.porArea.length > 0) {
+    drawSectionBar('RESUMEN POR AREA');
+    drawHeaderRow(['AREA', 'TURNOS', 'PARTICIPACION', '', '', 'TOTAL PRODUCCION', 'MERMA', '% MERMA']);
+    ws.mergeCells(fila - 1, 3, fila - 1, 5);
+
+    data.porArea.forEach((a) => {
+      const r = ws.getRow(fila);
+      ws.mergeCells(fila, 3, fila, 5);
+      r.getCell(1).value = a.label;
+      r.getCell(2).value = a.turnosCount;
+      r.getCell(3).value = a.pctDelTotal;
+      r.getCell(6).value = a.total;
+      r.getCell(7).value = a.merma;
+      r.getCell(8).value = a.pctMerma;
+      for (let i = 1; i <= 8; i++) {
+        const c = r.getCell(i);
+        c.border = EXCELJS_BORDES;
+        c.alignment = { vertical: 'middle', horizontal: i === 1 ? 'left' : i === 2 || i === 3 ? 'center' : 'right' };
+      }
+      r.getCell(1).font = { bold: true };
+      r.getCell(3).numFmt = '0.0%';
+      r.getCell(6).numFmt = '#,##0';
+      r.getCell(7).numFmt = '#,##0';
+      r.getCell(7).font = { color: { argb: 'FFC0392B' } };
+      r.getCell(8).numFmt = '0.00%';
+      fila++;
+    });
+    fila++;
+  }
+
+  // Section 3: Resumen por Maquina
+  if (data.porMaquina.length > 0) {
+    drawSectionBar(`RESUMEN POR MAQUINA (${data.porMaquina.length} MAQUINAS)`);
+    drawHeaderRow(['MAQUINA', 'CODIGO', 'AREA', 'TURNOS', '', 'TOTAL PRODUCCION', 'MERMA', '% MERMA']);
+    ws.mergeCells(fila - 1, 4, fila - 1, 5);
+
+    data.porMaquina.forEach((m) => {
+      const r = ws.getRow(fila);
+      ws.mergeCells(fila, 4, fila, 5);
+      r.getCell(1).value = m.maquina;
+      r.getCell(2).value = m.codigo;
+      r.getCell(3).value = m.areaLabel;
+      r.getCell(4).value = m.turnosCount;
+      r.getCell(6).value = m.total;
+      r.getCell(7).value = m.merma;
+      r.getCell(8).value = m.pctMerma;
+      for (let i = 1; i <= 8; i++) {
+        const c = r.getCell(i);
+        c.border = EXCELJS_BORDES;
+        c.alignment = {
+          vertical: 'middle',
+          horizontal: i === 2 || i === 4 ? 'center' : i >= 6 ? 'right' : 'left',
+          wrapText: true,
+        };
+      }
+      r.getCell(6).numFmt = '#,##0';
+      r.getCell(7).numFmt = '#,##0';
+      r.getCell(7).font = { color: { argb: 'FFC0392B' } };
+      r.getCell(8).numFmt = '0.00%';
+      fila++;
+    });
+  }
+
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+}
+
+function agregarHojaResumenSheetJS(
+  wb: XLSX.WorkBook,
+  nombreHojaResumen: string,
+  tituloResumen: string,
+  turnosConHoja: Array<TurnoParaExcelMulti & { nombreHoja: string }>
+) {
+  const data = construirDatosResumenMulti(turnosConHoja);
+  const aoa: any[][] = [
+    [tituloResumen],
+    [],
+    [`RESUMEN POR TURNO (${data.porTurno.length} TURNOS)`],
+    ['FECHA', 'TURNO', 'HOJA', 'MAQUINAS', 'REGISTROS', 'TOTAL PRODUCCION', 'MERMA', '% MERMA'],
+  ];
+  data.porTurno.forEach((r) => {
+    aoa.push([
+      r.fechaLabel,
+      r.tipoLabel,
+      r.nombreHoja,
+      r.maquinasCount,
+      r.registrosCount,
+      r.total,
+      r.merma,
+      `${(r.pctMerma * 100).toFixed(2)}%`,
+    ]);
+  });
+  aoa.push([
+    'TOTAL GENERAL',
+    '',
+    '',
+    '',
+    data.registrosGeneral,
+    data.totalGeneral,
+    data.mermaGeneral,
+    `${(data.pctMermaGeneral * 100).toFixed(2)}%`,
+  ]);
+  aoa.push([]);
+  if (data.porArea.length > 0) {
+    aoa.push(['RESUMEN POR AREA']);
+    aoa.push(['AREA', 'TURNOS', '% DEL TOTAL', '', '', 'TOTAL PRODUCCION', 'MERMA', '% MERMA']);
+    data.porArea.forEach((a) => {
+      aoa.push([
+        a.label,
+        a.turnosCount,
+        `${(a.pctDelTotal * 100).toFixed(1)}%`,
+        '',
+        '',
+        a.total,
+        a.merma,
+        `${(a.pctMerma * 100).toFixed(2)}%`,
+      ]);
+    });
+    aoa.push([]);
+  }
+  if (data.porMaquina.length > 0) {
+    aoa.push(['RESUMEN POR MAQUINA']);
+    aoa.push(['MAQUINA', 'CODIGO', 'AREA', 'TURNOS', '', 'TOTAL PRODUCCION', 'MERMA', '% MERMA']);
+    data.porMaquina.forEach((m) => {
+      aoa.push([
+        m.maquina,
+        m.codigo,
+        m.areaLabel,
+        m.turnosCount,
+        '',
+        m.total,
+        m.merma,
+        `${(m.pctMerma * 100).toFixed(2)}%`,
+      ]);
+    });
+  }
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{ wch: 20 }, { wch: 13 }, { wch: 26 }, { wch: 13 }, { wch: 13 }, { wch: 18 }, { wch: 12 }, { wch: 13 }];
+  XLSX.utils.book_append_sheet(wb, ws, nombreHojaResumen);
+}
+
 export async function exportarVariosTurnosExcel(turnos: TurnoParaExcelMulti[], nombreBase?: string) {
   if (!turnos || turnos.length === 0) {
     throw new Error('Selecciona al menos un turno para exportar');
@@ -1791,16 +2185,29 @@ export async function exportarVariosTurnosExcel(turnos: TurnoParaExcelMulti[], n
       ? `turnos_${primeraFecha}`
       : `turnos_${ordenados.length}_hojas`);
 
+  const primeraSlash = formatearFechaHojaDDMMAAAA(primeraFecha).replace(/-/g, '/');
+  const ultimaSlash = formatearFechaHojaDDMMAAAA(ultimaFecha).replace(/-/g, '/');
+  const tituloResumen =
+    primeraFecha && ultimaFecha && primeraFecha !== ultimaFecha
+      ? `RESUMEN GENERAL DE PRODUCCION (${primeraSlash} AL ${ultimaSlash})`
+      : `RESUMEN GENERAL DE PRODUCCION (${primeraSlash})`;
+
+  const usados = new Set<string>();
+  const nombreHojaResumen = nombreHojaUnico('RESUMEN', usados);
+  const turnosConHoja = ordenados.map((t) => {
+    const hojaBase = nombreHojaTurno(t.fecha, t.tipo, t.titulo);
+    const nombreHoja = nombreHojaUnico(hojaBase, usados);
+    return { ...t, nombreHoja };
+  });
+
   try {
     const wb = new ExcelJS.Workbook();
-    const usados = new Set<string>();
-    ordenados.forEach((t) => {
-      const hojaBase = nombreHojaTurno(t.fecha, t.tipo, t.titulo);
-      const nombreHoja = nombreHojaUnico(hojaBase, usados);
+    agregarHojaResumenExcelJS(wb, nombreHojaResumen, tituloResumen, turnosConHoja);
+    turnosConHoja.forEach((t) => {
       const fechaSlash = formatearFechaHojaDDMMAAAA(t.fecha, t.titulo).replace(/-/g, '/');
       const tipoLabel = String(t.tipo || '').toLowerCase().includes('noche') ? 'NOCHE' : 'DIA';
       const titulo = t.titulo || `PRODUCCION TURNO ${tipoLabel} ${fechaSlash}`;
-      agregarHojaTurnoExcelJS(wb, nombreHoja, t.filas || [], titulo);
+      agregarHojaTurnoExcelJS(wb, t.nombreHoja, t.filas || [], titulo);
     });
     const buffer = await wb.xlsx.writeBuffer();
     const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -1808,14 +2215,12 @@ export async function exportarVariosTurnosExcel(turnos: TurnoParaExcelMulti[], n
   } catch (err) {
     // Fallback to SheetJS
     const wb = XLSX.utils.book_new();
-    const usados = new Set<string>();
-    ordenados.forEach((t) => {
-      const hojaBase = nombreHojaTurno(t.fecha, t.tipo, t.titulo);
-      const nombreHoja = nombreHojaUnico(hojaBase, usados);
+    agregarHojaResumenSheetJS(wb, nombreHojaResumen, tituloResumen, turnosConHoja);
+    turnosConHoja.forEach((t) => {
       const fechaSlash = formatearFechaHojaDDMMAAAA(t.fecha, t.titulo).replace(/-/g, '/');
       const tipoLabel = String(t.tipo || '').toLowerCase().includes('noche') ? 'NOCHE' : 'DIA';
       const titulo = t.titulo || `PRODUCCION TURNO ${tipoLabel} ${fechaSlash}`;
-      agregarHojaTurnoSheetJS(wb, nombreHoja, t.filas || [], titulo);
+      agregarHojaTurnoSheetJS(wb, t.nombreHoja, t.filas || [], titulo);
     });
     const wbArray = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     const blob = new Blob([wbArray], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
